@@ -37,6 +37,7 @@ mod machines;
 mod meta;
 mod notes;
 mod palette;
+mod restore;
 mod settings;
 mod theme;
 
@@ -238,6 +239,12 @@ struct State {
     /// workspace id (kept by the window: the session has no such field).
     session: String,
     descriptions: HashMap<String, String>,
+    /// Snapshots for restoring after a reboot: whether they may be saved
+    /// (paused while a restore is pending), whether the check has run, and
+    /// the descriptions to carry over to workspaces a restore recreates.
+    saving: restore::Saving,
+    restore_checked: bool,
+    restore_descriptions: Vec<(String, String)>,
 }
 
 impl State {
@@ -506,6 +513,8 @@ fn build_ui(app: &gtk::Application, session: &str) {
     let socket_path = config.socket_path.clone();
     backend::spawn_control(config, session.to_string(), ctl_rx, ui_tx.clone());
     backend::spawn_events(socket_path.clone(), ctl_tx.clone(), ui_tx.clone());
+    let saving: restore::Saving = Default::default();
+    restore::spawn_snapshots(socket_path.clone(), session.to_string(), saving.clone());
     let meta_targets: meta::Targets = Default::default();
     meta::spawn(socket_path.clone(), meta_targets.clone(), ui_tx.clone());
     // Start the session if it isn't running (after a reboot nothing else
@@ -552,6 +561,9 @@ fn build_ui(app: &gtk::Application, session: &str) {
         settings_window: glib::WeakRef::new(),
         session: session.to_string(),
         descriptions: load_descriptions(session),
+        saving: saving.clone(),
+        restore_checked: false,
+        restore_descriptions: Vec::new(),
     }));
     state.borrow_mut().ui = Some(ui.clone());
     let watches = watch_theme(&state);
@@ -762,7 +774,12 @@ fn build_ui(app: &gtk::Application, session: &str) {
                         state.borrow_mut().agents = agents;
                         on_tree(&state, &ui, workspaces);
                         draw_notes(&state, &ui);
+                        let check = !std::mem::replace(&mut state.borrow_mut().restore_checked, true);
+                        if check {
+                            check_restore(&state, &ui);
+                        }
                     }
+                    UiMsg::Restored { screens, focus, error } => on_restored(&state, &ui, screens, focus, error),
                     UiMsg::LayoutBuilt { name, focus, error } => {
                         match error {
                             Some(error) => ui.status.set_text(&format!("Couldn't build workspace “{name}”: {error}")),
@@ -1090,6 +1107,121 @@ fn move_pane(state: &Shared, pane: u64, target: Option<u64>) {
     state.borrow_mut().pending_not_in = source;
 }
 
+/// After the first tree: if the snapshot is from an earlier boot, offer to
+/// rebuild it; otherwise start saving snapshots.
+fn check_restore(state: &Shared, ui: &Ui) {
+    let session = state.borrow().session.clone();
+    let snapshot = restore::snapshot_path(&session).and_then(|p| restore::load(&p));
+    let stale = snapshot.as_ref().filter(|s| {
+        s.get("boot_id").and_then(Value::as_str).is_some_and(|b| !b.is_empty() && b != restore::boot_id())
+            && restore::summary(s).1 > 0
+    });
+    let Some(snapshot) = stale.cloned() else {
+        if let Ok(mut saving) = state.borrow().saving.lock() {
+            *saving = true;
+        }
+        return;
+    };
+    let (workspaces, tabs) = restore::summary(&snapshot);
+    let when = snapshot
+        .get("saved_at")
+        .and_then(Value::as_u64)
+        .and_then(|t| glib::DateTime::from_unix_local(t as i64).ok())
+        .and_then(|t| t.format("%A %H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "before the restart".into());
+    let Some(window) = state.borrow().window.upgrade() else { return };
+    let dialog = gtk::AlertDialog::builder()
+        .message("Restore the layout from before the restart?")
+        .detail(format!(
+            "{workspaces} workspace{} with {tabs} tab{} were open ({when}). Restoring opens them again with fresh shells \
+             in the same folders, each showing its old output. Programs that were running don't start again.",
+            if workspaces == 1 { "" } else { "s" },
+            if tabs == 1 { "" } else { "s" },
+        ))
+        .buttons(["Not now", "Restore"])
+        .cancel_button(0)
+        .default_button(1)
+        .modal(true)
+        .build();
+    let (state, ui) = (state.clone(), ui.clone());
+    glib::spawn_future_local(async move {
+        if let Ok(1) = dialog.choose_future(Some(&window)).await {
+            run_restore(&state, &ui, &snapshot);
+        } else {
+            restore::set_aside(&state.borrow().session);
+            if let Ok(mut saving) = state.borrow().saving.lock() {
+                *saving = true;
+            }
+            ui.status.set_text("Kept the old layout: ☰ → Sessions → Restore layout from before the reboot");
+        }
+    });
+}
+
+/// Rebuild a snapshot's workspaces (snapshots pause until it's done).
+fn run_restore(state: &Shared, ui: &Ui, snapshot: &Value) {
+    let session = state.borrow().session.clone();
+    if let Ok(mut saving) = state.borrow().saving.lock() {
+        *saving = false;
+    }
+    // Descriptions follow their workspace by name.
+    let carried: Vec<(String, String)> = {
+        let st = state.borrow();
+        snapshot
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|ws| {
+                let text = st.descriptions.get(ws.get("resource_id")?.as_str()?)?.clone();
+                Some((ws.get("name")?.as_str()?.to_string(), text))
+            })
+            .collect()
+    };
+    let plan = restore::plan(snapshot, &session);
+    state.borrow_mut().restore_descriptions = carried;
+    ui.status.set_text("Restoring the layout…");
+    let st = state.borrow();
+    layout::spawn_restore(st.socket_path.clone(), plan, st.ui_tx.clone());
+}
+
+/// The restore finished: show the result, carry descriptions over, and
+/// start saving snapshots again.
+fn on_restored(state: &Shared, ui: &Ui, screens: usize, focus: Option<u64>, error: Option<String>) {
+    match error {
+        Some(error) => ui.status.set_text(&format!("Couldn't restore the layout: {error}")),
+        None => ui.status.set_text(&format!("Restored {screens} screen{} from before the restart", if screens == 1 { "" } else { "s" })),
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.pending_focus = focus;
+        st.pending_not_in = None;
+    }
+    state.borrow().send(Ctl::Poke);
+    // Once the tree has the rebuilt workspaces, give recreated ones their
+    // descriptions back.
+    let state = state.clone();
+    let ui = ui.clone();
+    glib::timeout_add_local_once(Duration::from_secs(3), move || {
+        let carried = std::mem::take(&mut state.borrow_mut().restore_descriptions);
+        if !carried.is_empty() {
+            let mut st = state.borrow_mut();
+            for (name, text) in carried {
+                let ids: Vec<String> = st.raw.iter().filter(|w| w.name == name).filter_map(|w| w.resource_id.clone()).collect();
+                for id in ids {
+                    st.descriptions.entry(id).or_insert_with(|| text.clone());
+                }
+            }
+            let session = st.session.clone();
+            save_descriptions(&session, &st.descriptions);
+        }
+        draw_sidebar(&state, &ui);
+        if let Ok(mut saving) = state.borrow().saving.lock() {
+            *saving = true;
+        }
+    });
+}
+
 /// Saved and running sessions: (name, running), running first, then by name.
 fn known_sessions() -> Vec<(String, bool)> {
     let mut names: Vec<String> = Vec::new();
@@ -1167,6 +1299,9 @@ fn fill_sessions_menu(menu: &gio::Menu, own: &str) {
         item.set_action_and_target_value(Some("app.open-session"), Some(&last.to_variant()));
         reopen.append_item(&item);
     }
+    if restore::previous_path(own).is_some_and(|p| p.exists()) {
+        reopen.append(Some("Restore layout from before the reboot"), Some("app.restore-layout"));
+    }
     menu.append_section(None, &reopen);
     let all = gio::Menu::new();
     for (name, running) in known_sessions() {
@@ -1212,6 +1347,7 @@ fn connect_ssh(state: &Shared, target: &str) {
             url: None,
             cwd: home,
             env: Vec::new(),
+            scrollback: None,
         }]),
         restart: layout::Restart::New,
     };
@@ -1648,6 +1784,26 @@ fn install_app_actions(app: &gtk::Application, state: &Shared, ui: &Ui, session:
         }
     });
     app.add_action(&devtools);
+
+    // Rebuild the layout saved before a reboot (☰ → Sessions, palette).
+    let restore_action = gio::SimpleAction::new("restore-layout", None);
+    restore_action.connect_activate({
+        let (state, ui) = (state.clone(), ui.clone());
+        move |_, _| {
+            let session = state.borrow().session.clone();
+            let snapshot = restore::previous_path(&session).and_then(|p| restore::load(&p));
+            match snapshot {
+                Some(snapshot) => {
+                    if let Some(path) = restore::previous_path(&session) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    run_restore(&state, &ui, &snapshot);
+                }
+                None => ui.status.set_text("No earlier layout to restore"),
+            }
+        }
+    });
+    app.add_action(&restore_action);
 
     let open_settings_action = gio::SimpleAction::new("settings", None);
     open_settings_action.connect_activate({
@@ -2609,6 +2765,9 @@ fn palette_items(state: &Shared, ui: &Ui) -> Vec<palette::Item> {
     items.push(Item::new("Edit workspace description…", action("describe-this-workspace", None)).keywords("note").shortcut("Ctrl+Alt+E"));
     items.push(Item::new("Close workspace…", action("close-this-workspace", None)).detail("Ends its shells"));
     items.push(Item::new("Start session", action("start-session", None)));
+    if restore::previous_path(&state.borrow().session).is_some_and(|p| p.exists()) {
+        items.push(Item::new("Restore layout from before the reboot", action("restore-layout", None)).keywords("reboot restart session"));
+    }
     {
         let own = state.borrow().session.clone();
         if let Some(last) = closed_windows().into_iter().find(|s| *s != own) {

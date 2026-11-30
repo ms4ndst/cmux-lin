@@ -136,6 +136,8 @@ A session server keeps running when you detach (`Ctrl-b d`), when the TUI or win
 
 In the TUI, closing a tab only removes its placement; the shell keeps running in the session (upstream's behaviour). In cmux-gtk, closing a tab, pane, screen or workspace also ends the shells it held.
 
+A reboot ends every terminal, and cmux-tui doesn't restore them yet: after a reboot only the workspace names come back. cmux-gtk keeps its own snapshot of each session and offers to rebuild the screens, splits and tabs, with fresh shells in the same folders and their old output (see [Restoring after a reboot](gui/cmux-gtk/README.md#restoring-after-a-reboot)).
+
 ## Themes
 
 The default config, `assets/cmux-tui.json`, is a Catppuccin Mocha scheme with the original app's blue accents (active borders and rings `#89b4fa`, rounded pane corners, pill tabs, dimmed inactive panes). `40-install.sh` also installs 35 more themes and the `cmux-theme` switcher.

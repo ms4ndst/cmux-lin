@@ -55,6 +55,9 @@ pub struct Surface {
     /// Resolved against the workspace directory.
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// A file to print in the new shell before its prompt (the saved output
+    /// of a terminal being restored after a reboot).
+    pub scrollback: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +100,7 @@ pub fn parse(command_name: &str, entry: &Value, base: &Path) -> Result<Spec, Str
             url: None,
             cwd: ws_dir.clone(),
             env: ws_env.clone(),
+            scrollback: None,
         }]),
     };
     let name = ws
@@ -140,6 +144,7 @@ fn parse_node(node: &Value, ws_dir: &Path, ws_env: &[(String, String)], home: &P
                     url,
                     cwd: resolve(s.get("cwd").and_then(Value::as_str), ws_dir, home),
                     env,
+                    scrollback: None,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -288,8 +293,12 @@ impl Builder<'_> {
             prefix.push(format!("export {key}={}", quote(value)));
         }
         let mut lines = Vec::new();
-        if !prefix.is_empty() {
+        if !prefix.is_empty() || spec.scrollback.is_some() {
             prefix.push("clear".to_string());
+            // The saved output goes after `clear`, so it's all that shows.
+            if let Some(file) = &spec.scrollback {
+                prefix.push(format!("cat -- {}", quote(&file.display().to_string())));
+            }
             lines.push(format!(" {}", prefix.join(" && ")));
         }
         if let Some(setup) = self.setup.take() {
@@ -338,6 +347,20 @@ impl Builder<'_> {
             })
             .and_then(|p| p.get("id").and_then(Value::as_u64))
             .ok_or_else(|| format!("tab {surface} isn't in any pane"))
+    }
+
+    /// The screen holding pane `pane`.
+    fn screen_of(&mut self, pane: u64) -> Result<Option<u64>, String> {
+        let tree = self.tree()?;
+        Ok(tree.as_array().into_iter().flatten().find_map(|ws| {
+            ws.get("screens")?.as_array()?.iter().find_map(|screen| {
+                let has = screen
+                    .get("panes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|panes| panes.iter().any(|p| p.get("id").and_then(Value::as_u64) == Some(pane)));
+                has.then(|| screen.get("id").and_then(Value::as_u64)).flatten()
+            })
+        }))
     }
 
     fn terminal_of(&mut self, surface: u64) -> Result<Option<String>, String> {
@@ -473,6 +496,70 @@ pub fn spawn_side_browser(socket_path: PathBuf, pane: u64, url: String, name: St
             Err(error) => format!("Couldn't open {name}: {error}"),
         };
         let _ = ui.send_blocking(UiMsg::Status(text));
+    });
+}
+
+/// One workspace to bring back after a reboot: its name and its screens
+/// (each an optional name and a layout).
+pub struct RestoreWorkspace {
+    pub name: String,
+    pub screens: Vec<(Option<String>, Node)>,
+}
+
+/// Rebuild workspaces saved before a reboot. A workspace that still exists
+/// under that name gets the saved screens added (keeping what's there);
+/// any other is created. The UI gets [`UiMsg::Restored`].
+pub fn spawn_restore(socket_path: PathBuf, plan: Vec<RestoreWorkspace>, ui: async_channel::Sender<UiMsg>) {
+    std::thread::spawn(move || {
+        let result = Conn::connect(&socket_path).and_then(|mut conn| {
+            let mut builder = Builder { conn: &mut conn, setup: None, focus: None, first: None };
+            let mut screens = 0;
+            for workspace in &plan {
+                let existing = builder
+                    .tree()?
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|w| w.get("name").and_then(Value::as_str) == Some(workspace.name.as_str()))
+                    .and_then(|w| w.get("id").and_then(Value::as_u64));
+                for (index, (screen_name, layout)) in workspace.screens.iter().enumerate() {
+                    // A pane to build in, and the terminal it came with.
+                    let made = match (existing, index) {
+                        (None, 0) => builder.conn.request(json!({ "cmd": "new-workspace", "name": workspace.name }))?,
+                        _ => {
+                            let id = match existing {
+                                Some(id) => id,
+                                None => builder
+                                    .tree()?
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|w| w.get("name").and_then(Value::as_str) == Some(workspace.name.as_str()))
+                                    .last()
+                                    .and_then(|w| w.get("id").and_then(Value::as_u64))
+                                    .ok_or("the restored workspace is gone")?,
+                            };
+                            builder.conn.request(json!({ "cmd": "new-screen", "workspace": id }))?
+                        }
+                    };
+                    let surface = made.get("surface").and_then(Value::as_u64).ok_or("no tab to build in")?;
+                    let pane = builder.pane_of(surface)?;
+                    if let Some(name) = screen_name {
+                        if let Some(screen) = builder.screen_of(pane)? {
+                            let _ = builder.conn.request(json!({ "cmd": "rename-screen", "screen": screen, "name": name }));
+                        }
+                    }
+                    builder.node(layout, pane, Some(surface))?;
+                    screens += 1;
+                }
+            }
+            Ok((screens, builder.focus.or(builder.first)))
+        });
+        let message = match result {
+            Ok((screens, focus)) => UiMsg::Restored { screens, focus, error: None },
+            Err(error) => UiMsg::Restored { screens: 0, focus: None, error: Some(error) },
+        };
+        let _ = ui.send_blocking(message);
     });
 }
 

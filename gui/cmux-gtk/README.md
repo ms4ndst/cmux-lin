@@ -189,6 +189,25 @@ The window's settings are saved in `~/.config/cmux-lin/gtk.json`. The theme is s
 
 ☰ → **Sessions** lists every session: the running ones first, then the stopped ones whose layout the session saved. Picking one opens it in its own window, and a stopped session starts again with its saved layout. Picking this window's own session just raises it. **Reopen closed window** at the top brings back the session whose window you closed last. Each window records itself in `~/.local/state/cmux-lin/closed-windows` when it closes. The palette has the same entries (`Open session: …`, `Reopen closed window: …`).
 
+### Restoring after a reboot
+
+A session keeps its workspaces across restarts, but its terminals are processes, and a reboot ends them. When the session starts again it drops the dead terminals, and with them their tabs, panes and screens, leaving bare workspace names. Upstream cmux-tui doesn't restore after a reboot yet. Restarting only the session is different: its terminals survive that.
+
+So the window keeps its own snapshot of the session. Every 15 seconds it saves:
+- the workspaces, their screens and split layouts;
+- each tab's name;
+- each terminal's working folder and last 200 lines of output;
+- each browser tab's address.
+
+It also records the machine's boot id. The snapshot is written owner-only to `~/.local/state/cmux-lin/snapshots/<session>.json`, since terminal output can be private.
+
+When the window opens after a reboot, it asks **Restore the layout from before the restart?**, saying how many workspaces and tabs were open.
+
+- **Restore** rebuilds every saved screen. A workspace that still exists under the same name gets the screens added next to whatever is there now; a missing one is created. Each terminal starts a fresh shell in its old folder and shows its old output, dimmed and marked "restored output", above the new prompt. Browser tabs open their old pages, tab names and divider positions come back, and workspace descriptions carry over. Programs that were running (editors, servers, agents) don't start again.
+- **Not now** keeps that snapshot for later: ☰ → **Sessions** → **Restore layout from before the reboot**, or the palette.
+
+While the question is open, nothing is saved, so the emptied session can't overwrite the snapshot.
+
 ## Browser tabs
 
 A cmux browser tab is a real Chromium page that the session gets from a *browser provider*, so the TUI, this window and agents all see and drive the same page. cmux-tui never runs a browser itself, and upstream's provider (cmux-browser, a patched Chromium) isn't publicly buildable, so this repo has its own:
