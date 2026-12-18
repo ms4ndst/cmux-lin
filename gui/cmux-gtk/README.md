@@ -193,6 +193,8 @@ The window's settings are saved in `~/.config/cmux-lin/gtk.json`. The theme is s
 
 ☰ → **Sessions** lists every session: the running ones first, then the stopped ones whose layout the session saved. Picking one opens it in its own window, and a stopped session starts again with its saved layout. Picking this window's own session just raises it. **Reopen closed window** at the top brings back the session whose window you closed last. Each window records itself in `~/.local/state/cmux-lin/closed-windows` when it closes. The palette has the same entries (`Open session: …`, `Reopen closed window: …`).
 
+**End this session…** and **End another session ▸** finish a session for good. After a confirmation that says how many shells will end, the window closes every terminal in it, stops the session and resets its saved state (`cmux session <name> reset-state`). It also deletes the window's snapshot, restore files and workspace descriptions for that session, so nothing comes back. Ending this window's own session closes the window. That is the difference from the palette's **Quit session** and `cmux server stop`, which keep the terminals running so the session reattaches them when it starts again. The palette has the same entries (`End this session…`, `End session: …`).
+
 ### Restoring after a reboot
 
 A session keeps its workspaces across restarts, but its terminals are processes, and a reboot ends them. When the session starts again it drops the dead terminals, and with them their tabs, panes and screens, leaving bare workspace names. Upstream cmux-tui doesn't restore after a reboot yet. Restarting only the session is different: its terminals survive that.
@@ -410,6 +412,7 @@ Every window is reachable over D-Bus at `dev.cmuxlin.CmuxGtk.<session>`, object 
 | `app.find-text` | string | opens Find in the focused terminal and searches |
 | `app.show-surface` | uint64 | shows the tab with that surface id |
 | `app.open-session` | string | opens that session's window |
+| `app.end-session` | string | asks to end that session (see [Sessions](#sessions)) |
 
 ```bash
 gdbus call --session --dest dev.cmuxlin.CmuxGtk.main --object-path /dev/cmuxlin/CmuxGtk/main \

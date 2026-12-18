@@ -31,6 +31,7 @@ mod attention;
 mod backend;
 mod browser;
 mod files;
+mod ending;
 mod find;
 mod icons;
 mod layout;
@@ -221,6 +222,8 @@ struct State {
     saving: restore::Saving,
     restore_checked: bool,
     restore_descriptions: Vec<(String, String)>,
+    /// This window's session is being ended: don't offer to reopen it.
+    ending: bool,
 }
 
 impl State {
@@ -636,6 +639,7 @@ fn build_ui(app: &gtk::Application, session: &str) {
         saving: saving.clone(),
         restore_checked: false,
         restore_descriptions: Vec::new(),
+        ending: false,
     }));
     state.borrow_mut().ui = Some(ui.clone());
     let watches = watch_theme(&state);
@@ -852,6 +856,7 @@ fn build_ui(app: &gtk::Application, session: &str) {
                         }
                     }
                     UiMsg::Restored { screens, focus, error } => on_restored(&state, &ui, screens, focus, error),
+                    UiMsg::SessionEnded { session, result } => on_session_ended(&state, &ui, &session, result),
                     UiMsg::LayoutBuilt { name, focus, error } => {
                         match error {
                             Some(error) => ui.status.set_text(&format!("Couldn't build workspace “{name}”: {error}")),
@@ -900,9 +905,11 @@ fn build_ui(app: &gtk::Application, session: &str) {
 
     // Remember this window for ☰ → Sessions → Reopen closed window.
     window.connect_close_request({
-        let session = session.to_string();
+        let (session, state) = (session.to_string(), state.clone());
         move |_| {
-            note_closed_window(&session);
+            if !state.borrow().ending {
+                note_closed_window(&session);
+            }
             glib::Propagation::Proceed
         }
     });
@@ -1387,6 +1394,109 @@ fn fill_sessions_menu(menu: &gio::Menu, own: &str) {
         all.append_item(&item);
     }
     menu.append_section(None, &all);
+    // Ending one: this window's, or another.
+    let end = gio::Menu::new();
+    let item = gio::MenuItem::new(Some("End this session…"), None);
+    item.set_action_and_target_value(Some("app.end-session"), Some(&own.to_variant()));
+    end.append_item(&item);
+    let others = gio::Menu::new();
+    for (name, running) in known_sessions().into_iter().filter(|(n, _)| n != own) {
+        let label = if running { format!("{name} (running)…") } else { format!("{name}…") };
+        let item = gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(Some("app.end-session"), Some(&name.to_variant()));
+        others.append_item(&item);
+    }
+    if others.n_items() > 0 {
+        end.append_submenu(Some("End another session"), &others);
+    }
+    menu.append_section(None, &end);
+}
+
+/// Ask, then end `session` for good: every shell in it, the session and
+/// its saved layout (see `ending`). Ending this window's own session closes
+/// the window.
+fn confirm_end_session(state: &Shared, ui: &Ui, session: &str) {
+    let st = state.borrow();
+    let own = session == st.session;
+    let Some(window) = st.window.upgrade() else { return };
+    // How many shells end: this window knows its own; another session is
+    // asked, if it's running.
+    let count = if own {
+        Some(st.raw.iter().flat_map(|ws| ws.all_tabs()).filter(|t| t.terminal_id.is_some()).count())
+    } else if known_sessions().iter().any(|(n, running)| n == session && *running) {
+        ending::terminals(&cmux_tui(), session).ok().map(|t| t.len())
+    } else {
+        None
+    };
+    drop(st);
+    let shells = match count {
+        Some(0) => "It has no shells running".to_string(),
+        Some(1) => "This ends the 1 shell in it".to_string(),
+        Some(n) => format!("This ends the {n} shells in it"),
+        None => "This ends any shells it still has running".to_string(),
+    };
+    let mut detail = format!(
+        "{shells}, stops the session and deletes its saved layout, so it can't be restored. Anything still running in it stops."
+    );
+    if own {
+        detail.push_str(" This window closes.");
+    }
+    let dialog = gtk::AlertDialog::builder()
+        .message(format!("End session “{session}”?"))
+        .detail(detail)
+        .buttons(["Cancel", "End session"])
+        .cancel_button(0)
+        .default_button(0)
+        .modal(true)
+        .build();
+    let (state, ui, session) = (state.clone(), ui.clone(), session.to_string());
+    glib::spawn_future_local(async move {
+        if !matches!(dialog.choose_future(Some(&window)).await, Ok(1)) {
+            return;
+        }
+        if own {
+            // No more snapshots of a session that's going away, and no
+            // "reopen" entry for its window.
+            let mut st = state.borrow_mut();
+            st.ending = true;
+            if let Ok(mut saving) = st.saving.lock() {
+                *saving = false;
+            }
+        }
+        ui.status.set_text(&format!("Ending session “{session}”…"));
+        let tx = state.borrow().ui_tx.clone();
+        std::thread::spawn(move || {
+            let result = ending::end(&cmux_tui(), &session);
+            let _ = tx.send_blocking(UiMsg::SessionEnded { session, result });
+        });
+    });
+}
+
+fn on_session_ended(state: &Shared, ui: &Ui, session: &str, result: Result<usize, String>) {
+    let own = session == state.borrow().session;
+    match result {
+        Ok(_) if own => {
+            // Not inside the borrow: closing runs close_request handlers
+            // that borrow the state mutably.
+            let window = state.borrow().window.upgrade();
+            if let Some(window) = window {
+                window.close();
+            }
+        }
+        Ok(n) => ui.status.set_text(&format!(
+            "Ended session “{session}” ({n} shell{})",
+            if n == 1 { "" } else { "s" }
+        )),
+        Err(error) => {
+            if own {
+                state.borrow_mut().ending = false;
+                if let Ok(mut saving) = state.borrow().saving.lock() {
+                    *saving = true;
+                }
+            }
+            ui.status.set_text(&format!("Couldn't end session “{session}”: {error}"));
+        }
+    }
 }
 
 /// The sidebar view after the shown one: Workspaces → Files → SSH.
@@ -1834,6 +1944,17 @@ fn install_app_actions(app: &gtk::Application, state: &Shared, ui: &Ui, session:
         }
     });
     app.add_action(&open_session);
+
+    let end_session = gio::SimpleAction::new("end-session", Some(glib::VariantTy::STRING));
+    end_session.connect_activate({
+        let (state, ui) = (state.clone(), ui.clone());
+        move |_, target| {
+            if let Some(name) = target.and_then(|t| t.get::<String>()) {
+                confirm_end_session(&state, &ui, &name);
+            }
+        }
+    });
+    app.add_action(&end_session);
 
     // DevTools for the focused browser tab (also F12 and its context menu).
     let devtools = gio::SimpleAction::new("devtools", None);
@@ -2859,6 +2980,19 @@ fn palette_items(state: &Shared, ui: &Ui) -> Vec<palette::Item> {
                     .detail(if running { "running" } else { "stopped; starts with its saved layout" }),
             );
         }
+    }
+    let own = state.borrow().session.clone();
+    items.push(
+        Item::new("End this session…", action("end-session", Some(own.to_variant())))
+            .detail("ends every shell in it and deletes its saved layout")
+            .keywords("session quit stop kill shutdown"),
+    );
+    for (name, _) in known_sessions().into_iter().filter(|(n, _)| *n != own) {
+        items.push(
+            Item::new(format!("End session: {name}"), action("end-session", Some(name.to_variant())))
+                .detail("ends every shell in it and deletes its saved layout")
+                .keywords("session quit stop kill shutdown"),
+        );
     }
     items.push(Item::new("Settings", action("settings", None)).keywords("preferences options font scrollback cursor").shortcut("Ctrl+,"));
 

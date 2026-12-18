@@ -222,6 +222,8 @@ pub enum UiMsg {
     /// Workspaces saved before a reboot were rebuilt (`screens` screens),
     /// with the tab to show, or why that failed.
     Restored { screens: usize, focus: Option<u64>, error: Option<String> },
+    /// A session was ended for good (`terminals` shells), or why not.
+    SessionEnded { session: String, result: Result<usize, String> },
     /// The DevTools front-end URL for the browser tab in `pane`, or why
     /// there's none.
     DevTools { pane: u64, result: Result<String, String> },
