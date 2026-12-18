@@ -33,8 +33,7 @@ pub struct MachinesView {
 
 impl MachinesView {
     pub fn new(host: Host) -> Self {
-        let entry = gtk::SearchEntry::new();
-        entry.set_placeholder_text(Some("user@host — Enter to connect"));
+        let entry = crate::icons::search_entry("user@host — Enter to connect");
         entry.set_margin_start(4);
         entry.set_margin_end(4);
         let list = gtk::ListBox::new();

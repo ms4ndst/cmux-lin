@@ -29,8 +29,7 @@ pub struct FindBar {
 
 impl FindBar {
     pub fn new(term: &vte4::Terminal) -> Self {
-        let entry = gtk::SearchEntry::new();
-        entry.set_placeholder_text(Some("Find"));
+        let entry = crate::icons::search_entry("Find");
         entry.set_hexpand(true);
         let case = gtk::ToggleButton::with_label("Aa");
         case.set_tooltip_text(Some("Match case"));

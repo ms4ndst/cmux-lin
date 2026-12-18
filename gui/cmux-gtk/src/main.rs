@@ -32,6 +32,7 @@ mod backend;
 mod browser;
 mod files;
 mod find;
+mod icons;
 mod layout;
 mod machines;
 mod meta;
@@ -72,31 +73,6 @@ fn app_id_for(session: &str) -> String {
     }
     format!("{APP_ID}.{element}")
 }
-
-const CSS: &str = "
-.pane-tabs { padding: 2px 4px; }
-.column-handle { min-width: 4px; background: alpha(currentColor, 0.15); }
-.column-handle:hover { background: @accent_color; }
-.screen-strip { padding: 2px 6px; border-bottom: 1px solid alpha(currentColor, 0.15); }
-.screen-strip button { padding: 2px 8px; min-height: 0; }
-.screen-strip .tab-active { font-weight: bold; box-shadow: inset 0 -2px @accent_color; }
-.screen-strip .tab-close { padding: 0 2px; min-width: 0; }
-.pane-tabs button { padding: 2px 8px; min-height: 0; }
-.pane-tabs .tab-active { font-weight: bold; box-shadow: inset 0 -2px @accent_color; }
-.pane-tabs .tab-close { padding: 0 2px; min-width: 0; }
-.pane.focused .pane-tabs { background: alpha(@accent_color, 0.12); }
-.browser-bar { padding: 2px 4px; }
-.browser-bar entry { min-height: 0; }
-.notes-count { font-weight: bold; font-size: smaller; }
-.find-bar { padding: 2px 4px; }
-.pane.flash { box-shadow: inset 0 0 0 3px @accent_color; }
-.ws-details { opacity: 0.85; }
-.ws-description { font-style: italic; opacity: 0.9; }
-.palette { padding: 6px; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,0.45); background-color: @window_bg_color; }
-.palette list { background: transparent; }
-.palette list row:selected { background-color: alpha(@accent_color, 0.25); color: inherit; }
-.find-bar entry.error { color: @error_color; }
-";
 
 /// One pane on screen: its tab strip, its terminal, and the attachment for
 /// the pane's active tab.
@@ -283,8 +259,14 @@ struct Ui {
     screens: gtk::Box,
     content: gtk::Box,
     status: gtk::Label,
+    /// The connection state at the left of the footer.
+    live_mark: gtk::Label,
     new_ws: gtk::Button,
 }
+
+/// The key hints at the right of the footer.
+const FOOTER_HINTS: &str =
+    "ctrl+shift+p palette  ·  t tab  ·  e split  ·  o split down  ·  f find  ·  w close  ·  ctrl+shift+y view";
 
 type Shared = Rc<RefCell<State>>;
 
@@ -339,12 +321,39 @@ fn build_ui(app: &gtk::Application, session: &str) {
 
     window.add_css_class("cmux");
     let header = gtk::HeaderBar::new();
-    let new_ws = gtk::Button::from_icon_name("list-add-symbolic");
+    let new_ws = icons::labelled(icons::ADD, "workspace");
+    new_ws.add_css_class("brand-add");
+    new_ws.set_valign(gtk::Align::Center);
     new_ws.set_tooltip_text(Some("New workspace"));
     header.pack_start(&new_ws);
+    // A search field look-alike in the middle that opens the command palette.
+    let launcher = {
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        inner.append(&icons::widget(icons::SEARCH));
+        let hint = gtk::Label::new(Some("commands, workspaces, tabs, themes"));
+        hint.set_hexpand(true);
+        hint.set_xalign(0.0);
+        hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        inner.append(&hint);
+        let keys = gtk::Label::new(Some("ctrl+shift+p"));
+        keys.add_css_class("keys");
+        inner.append(&keys);
+        let button = gtk::Button::new();
+        button.set_child(Some(&inner));
+        button.add_css_class("launcher");
+        // Centred at a fixed width, like a search field (the hint label's
+        // hexpand would otherwise stretch it across the header).
+        button.set_hexpand(false);
+        button.set_width_request(520);
+        button.set_action_name(Some("app.palette"));
+        button.set_focus_on_click(false);
+        button.set_tooltip_text(Some(&format!("Command palette · cmux — {session}")));
+        button
+    };
+    header.set_title_widget(Some(&launcher));
     // Main menu: theme, workspace actions, sidebar view.
     let main_menu = gtk::MenuButton::new();
-    main_menu.set_icon_name("open-menu-symbolic");
+    main_menu.set_child(Some(&icons::widget(icons::MENU)));
     main_menu.set_tooltip_text(Some("Menu"));
     let sessions_menu = gio::Menu::new();
     let main_model = build_main_menu(&sessions_menu);
@@ -374,7 +383,7 @@ fn build_ui(app: &gtk::Application, session: &str) {
 
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
-    list.add_css_class("navigation-sidebar");
+    list.add_css_class("nav");
     // Fill the sidebar, so the space below the rows is a drop target too.
     list.set_vexpand(true);
     // Single click selects; double-click (row activation) renames.
@@ -392,23 +401,32 @@ fn build_ui(app: &gtk::Application, session: &str) {
     // Agents queue (as in the TUI): every agent across all workspaces, most
     // urgent first; shown only while agents exist.
     let agents_list = gtk::ListBox::new();
-    agents_list.add_css_class("navigation-sidebar");
+    agents_list.add_css_class("nav");
     agents_list.set_activate_on_single_click(true);
-    let agents_heading = gtk::Label::new(Some("Agents"));
-    agents_heading.set_xalign(0.0);
-    agents_heading.add_css_class("heading");
-    agents_heading.set_margin_start(8);
-    agents_heading.set_margin_top(6);
+    let agents_heading = gtk::Label::new(Some("AGENTS"));
+    agents_heading.add_css_class("fieldset-title");
     let agents_scroller = gtk::ScrolledWindow::builder()
         .child(&agents_list)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .max_content_height(320)
         .build();
-    let agents_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    agents_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    agents_box.append(&agents_heading);
-    agents_box.append(&agents_scroller);
+    // A box with its title cut into the top border.
+    let agents_frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    agents_frame.add_css_class("fieldset");
+    agents_frame.set_margin_top(8);
+    agents_frame.append(&agents_scroller);
+    let agents_overlay = gtk::Overlay::new();
+    agents_overlay.set_child(Some(&agents_frame));
+    agents_heading.set_halign(gtk::Align::Start);
+    agents_heading.set_valign(gtk::Align::Start);
+    agents_heading.set_margin_start(12);
+    agents_overlay.add_overlay(&agents_heading);
+    let agents_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    agents_box.set_margin_start(8);
+    agents_box.set_margin_end(8);
+    agents_box.set_margin_bottom(8);
+    agents_box.append(&agents_overlay);
     agents_box.set_visible(false);
     let workspaces_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     workspaces_page.append(&workspaces_scroller);
@@ -445,13 +463,37 @@ fn build_ui(app: &gtk::Application, session: &str) {
     sidebar_stack.set_vexpand(true);
     let switcher = gtk::StackSwitcher::new();
     switcher.set_stack(Some(&sidebar_stack));
-    switcher.set_margin_start(4);
-    switcher.set_margin_end(4);
+    switcher.add_css_class("seg");
+    // Equal-width segments.
+    let mut segment = switcher.first_child();
+    while let Some(button) = segment {
+        button.set_hexpand(true);
+        segment = button.next_sibling();
+    }
+    switcher.set_margin_start(10);
+    switcher.set_margin_end(10);
     switcher.set_margin_top(4);
+    switcher.set_margin_bottom(8);
+    // Brand and session, at the top of the sidebar.
+    let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    brand.set_margin_start(14);
+    brand.set_margin_end(14);
+    brand.set_margin_top(12);
+    brand.set_margin_bottom(8);
+    let brand_name = gtk::Label::new(Some(&icons::prefix(icons::TERMINAL, " CMUX")));
+    brand_name.set_xalign(0.0);
+    brand_name.add_css_class("brand");
+    let brand_session = gtk::Label::new(Some(&format!("session {session}")));
+    brand_session.set_xalign(0.0);
+    brand_session.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    brand_session.add_css_class("brand-sub");
+    brand.append(&brand_name);
+    brand.append(&brand_session);
     switcher.set_tooltip_text(Some("Workspaces / Files / SSH (Ctrl+Shift+Y)"));
     let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 2);
     sidebar.add_css_class("cmux-sidebar");
-    sidebar.set_width_request(200);
+    sidebar.set_width_request(220);
+    sidebar.append(&brand);
     sidebar.append(&switcher);
     sidebar.append(&sidebar_stack);
 
@@ -465,32 +507,43 @@ fn build_ui(app: &gtk::Application, session: &str) {
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     status.set_hexpand(false);
     status.connect_label_notify(|label| label.set_tooltip_text(Some(&label.text())));
-    status.set_margin_start(8);
-    status.set_margin_end(8);
-    status.set_margin_top(2);
-    status.set_margin_bottom(2);
-    status.add_css_class("dim-label");
-    status.add_css_class("cmux-status");
+    status.add_css_class("footer-info");
+    // Footer: connection state, the status line, key hints.
+    let live_mark = gtk::Label::new(None);
+    live_mark.add_css_class("status");
+    let hints = gtk::Label::new(Some(FOOTER_HINTS));
+    hints.add_css_class("hints");
+    hints.set_hexpand(true);
+    hints.set_xalign(1.0);
+    hints.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    footer.add_css_class("footer");
+    footer.append(&live_mark);
+    footer.append(&status);
+    footer.append(&hints);
 
     let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let screens = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     screens.add_css_class("screen-strip");
     right.append(&screens);
     right.append(&content);
-    right.append(&status);
 
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
     paned.set_start_child(Some(&sidebar));
     paned.set_end_child(Some(&right));
     paned.set_resize_start_child(false);
     paned.set_shrink_start_child(false);
-    paned.set_position(220);
+    paned.set_position(240);
     // The command palette floats over everything.
     let palette = palette::Palette::new();
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&paned));
     overlay.add_overlay(&palette.root);
-    window.set_child(Some(&overlay));
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    overlay.set_vexpand(true);
+    body.append(&overlay);
+    body.append(&footer);
+    window.set_child(Some(&body));
 
     let ui = Ui {
         list: list.clone(),
@@ -503,6 +556,7 @@ fn build_ui(app: &gtk::Application, session: &str) {
         screens,
         content,
         status: status.clone(),
+        live_mark,
         new_ws: new_ws.clone(),
     };
     set_live(&ui, false);
@@ -1542,9 +1596,9 @@ fn apply_settings(state: &Shared, ui: &Ui, new: settings::Settings) {
     }
 }
 
-/// The whole style sheet: layout, badges and the theme's chrome colours.
+/// The whole style sheet, from the active theme's colour roles.
 fn full_css() -> String {
-    format!("{CSS}{}{}", attention::css(), theme::chrome_css())
+    theme::css(&theme::palette())
 }
 
 /// Restyle the window and re-colour every terminal when the theme changes
@@ -2247,6 +2301,12 @@ fn set_live(ui: &Ui, live: bool) {
     // Insensitive terminals barely change appearance; dim them visibly.
     ui.content.set_opacity(if live { 1.0 } else { 0.45 });
     ui.new_ws.set_sensitive(live);
+    ui.live_mark.set_text(&if live { icons::prefix(icons::CHECK, "live") } else { icons::prefix(icons::WAIT, "offline") });
+    if live {
+        ui.live_mark.remove_css_class("busy");
+    } else {
+        ui.live_mark.add_css_class("busy");
+    }
 }
 
 /// The session stopped answering (stopped, or restarting). Close every
@@ -2431,7 +2491,8 @@ fn draw_agents(state: &Shared, ui: &Ui) {
             "working" => attention::badge(Attn::Working, 1),
             other => {
                 let label = gtk::Label::new(Some(if other == "idle" { "○" } else { "·" }));
-                label.add_css_class("dim-label");
+                label.add_css_class("att");
+                label.add_css_class("att-idle");
                 label.set_tooltip_text(Some(if other == "idle" { "Agent idle" } else { "Agent state unknown" }));
                 label
             }
@@ -2440,10 +2501,11 @@ fn draw_agents(state: &Shared, ui: &Ui) {
         let title_label = gtk::Label::new(Some(if title.is_empty() { "agent" } else { &title }));
         title_label.set_xalign(0.0);
         title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title_label.add_css_class("agent-title");
         let place_label = gtk::Label::new(Some(&format!("{ws_name} · {}", agent.status)));
         place_label.set_xalign(0.0);
-        place_label.add_css_class("dim-label");
-        place_label.add_css_class("caption");
+        place_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        place_label.add_css_class("agent-place");
         text.append(&title_label);
         text.append(&place_label);
         line.append(&glyph);
@@ -3371,6 +3433,10 @@ fn draw_screens(state: &Shared, ui: &Ui, ws: Option<&Workspace>) {
         return;
     };
     ui.screens.set_visible(true);
+    let ws_name = if ws.name.is_empty() { format!("Workspace {}", ws.id) } else { ws.name.clone() };
+    let view_title = gtk::Label::new(Some(&ws_name.to_uppercase()));
+    view_title.add_css_class("view-title");
+    ui.screens.append(&view_title);
     let (ctl, agents) = {
         let st = state.borrow();
         (st.ctl.clone(), st.agents.clone())
@@ -3392,7 +3458,6 @@ fn draw_screens(state: &Shared, ui: &Ui, ws: Option<&Workspace>) {
         inner.append(&gtk::Label::new(Some(&label)));
         let button = gtk::Button::new();
         button.set_child(Some(&inner));
-        button.add_css_class("flat");
         button.set_focus_on_click(false);
         if Some(screen.id) == ws.screen {
             button.add_css_class("tab-active");
@@ -3402,11 +3467,8 @@ fn draw_screens(state: &Shared, ui: &Ui, ws: Option<&Workspace>) {
             let (state, workspace, screen_id) = (state.clone(), ws.id, screen.id);
             move |_| choose_screen(&state, workspace, screen_id)
         });
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.add_css_class("flat");
+        let close = icons::button(icons::CLOSE, "Close screen (ends the shells on it)");
         close.add_css_class("tab-close");
-        close.set_focus_on_click(false);
-        close.set_tooltip_text(Some("Close screen (ends the shells on it)"));
         let screen_id = screen.id;
         close.connect_clicked({
             let state = state.clone();
@@ -3428,28 +3490,42 @@ fn draw_screens(state: &Shared, ui: &Ui, ws: Option<&Workspace>) {
         group.append(&close);
         ui.screens.append(&group);
     }
-    let add = gtk::Button::with_label("+");
-    add.add_css_class("flat");
-    add.set_focus_on_click(false);
-    add.set_tooltip_text(Some("New screen (Ctrl+Shift+N)"));
+    let add = icons::button(icons::ADD, "New screen (Ctrl+Shift+N)");
+    add.add_css_class("tab-close");
     let workspace = ws.id;
     add.connect_clicked(move |_| send(json!({ "cmd": "new-screen", "workspace": workspace })));
     ui.screens.append(&add);
+    // How much is on the shown screen, at the right.
+    if let Some(screen) = ws.screens.iter().find(|s| Some(s.id) == ws.screen) {
+        let panes = screen.panes.len();
+        let tabs: usize = screen.panes.iter().map(|p| p.tabs.len()).sum();
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        ui.screens.append(&spacer);
+        let meta = gtk::Label::new(Some(&format!(
+            "{panes} pane{} · {tabs} tab{}",
+            if panes == 1 { "" } else { "s" },
+            if tabs == 1 { "" } else { "s" }
+        )));
+        meta.add_css_class("view-meta");
+        ui.screens.append(&meta);
+    }
 }
 
 fn sidebar_row(ws: &Workspace, agents: &Agents, meta: Option<&meta::WsMeta>, description: Option<&str>) -> gtk::Box {
     let name = if ws.name.is_empty() { format!("Workspace {}", ws.id) } else { ws.name.clone() };
     let title = gtk::Label::new(Some(&name));
     title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.add_css_class("ws-name");
     let subtitle = gtk::Label::new(Some(if ws.title.is_empty() { " " } else { &ws.title }));
     subtitle.set_xalign(0.0);
     subtitle.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    subtitle.add_css_class("dim-label");
-    subtitle.add_css_class("caption");
+    subtitle.add_css_class("ws-title");
     let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    column.set_margin_top(6);
-    column.set_margin_bottom(6);
-    column.set_margin_start(6);
+    column.set_margin_top(7);
+    column.set_margin_bottom(7);
+    column.set_margin_start(4);
     column.append(&title);
     if let Some(description) = description.filter(|d| !d.is_empty()) {
         let note = gtk::Label::new(Some(description));
@@ -3458,7 +3534,6 @@ fn sidebar_row(ws: &Workspace, agents: &Agents, meta: Option<&meta::WsMeta>, des
         note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         note.set_lines(2);
         note.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        note.add_css_class("caption");
         note.add_css_class("ws-description");
         column.append(&note);
     }
@@ -3468,7 +3543,7 @@ fn sidebar_row(ws: &Workspace, agents: &Agents, meta: Option<&meta::WsMeta>, des
     if let Some(meta) = meta {
         let mut parts = Vec::new();
         if let Some(branch) = &meta.branch {
-            parts.push(format!("⎇ {branch}"));
+            parts.push(icons::prefix(icons::BRANCH, branch));
         }
         if let Some(pr) = &meta.pr {
             let checks = match pr.checks.as_deref() {
@@ -3486,7 +3561,6 @@ fn sidebar_row(ws: &Workspace, agents: &Agents, meta: Option<&meta::WsMeta>, des
             let details = gtk::Label::new(Some(&parts.join("  ·  ")));
             details.set_xalign(0.0);
             details.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            details.add_css_class("caption");
             details.add_css_class("ws-details");
             column.append(&details);
         }
@@ -4231,13 +4305,15 @@ fn draw_tabbar(state: &Shared, tabbar: &gtk::Box, pane: &Pane, marks: &[Option<A
         inner.append(&label);
         let button = gtk::Button::new();
         button.set_child(Some(&inner));
-        button.add_css_class("flat");
+        button.add_css_class("tab");
+        button.set_focus_on_click(false);
         let tooltip = match mark {
             Some(attn) => format!("{title}\n{}", attn.describe()),
             None => title.clone(),
         };
         button.set_tooltip_text(Some(&tooltip));
-        if index == pane.active_tab {
+        let active = index == pane.active_tab;
+        if active {
             button.add_css_class("tab-active");
         }
         let (pane_id, surface) = (pane.id, tab.surface);
@@ -4245,10 +4321,8 @@ fn draw_tabbar(state: &Shared, tabbar: &gtk::Box, pane: &Pane, marks: &[Option<A
             let state = state.clone();
             move |_| choose_tab(&state, pane_id, surface)
         });
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.add_css_class("flat");
+        let close = icons::button(icons::CLOSE, "Close tab and end its shell (Ctrl+Shift+W)");
         close.add_css_class("tab-close");
-        close.set_tooltip_text(Some("Close tab and end its shell (Ctrl+Shift+W)"));
         close.connect_clicked({
             let state = state.clone();
             move |_| close_with_shells(&state, Closing::Tab(surface))
@@ -4277,6 +4351,9 @@ fn draw_tabbar(state: &Shared, tabbar: &gtk::Box, pane: &Pane, marks: &[Option<A
         button.add_controller(drag);
         let group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         group.add_css_class("tab-group");
+        if active {
+            group.add_css_class("active");
+        }
         group.append(&button);
         group.append(&close);
         tabbar.append(&group);
@@ -4287,16 +4364,15 @@ fn draw_tabbar(state: &Shared, tabbar: &gtk::Box, pane: &Pane, marks: &[Option<A
     tabbar.append(&spacer);
 
     let pane_id = pane.id;
-    let actions: [(&str, &str, fn(u64) -> Ctl); 4] = [
-        ("+", "New tab (Ctrl+Shift+T)", new_tab),
-        ("🌐", "New browser tab (Ctrl+Shift+B)", new_browser_tab),
-        ("┃", "Split right (Ctrl+Shift+E)", |pane| split(pane, "right")),
-        ("━", "Split down (Ctrl+Shift+O)", |pane| split(pane, "down")),
+    let actions: [(icons::Icon, &str, fn(u64) -> Ctl); 4] = [
+        (icons::ADD, "New tab (Ctrl+Shift+T)", new_tab),
+        (icons::BROWSER, "New browser tab (Ctrl+Shift+B)", new_browser_tab),
+        (icons::SPLIT_RIGHT, "Split right (Ctrl+Shift+E)", |pane| split(pane, "right")),
+        (icons::SPLIT_DOWN, "Split down (Ctrl+Shift+O)", |pane| split(pane, "down")),
     ];
-    for (text, tooltip, make) in actions {
-        let button = gtk::Button::with_label(text);
-        button.add_css_class("flat");
-        button.set_tooltip_text(Some(tooltip));
+    for (icon, tooltip, make) in actions {
+        let button = icons::button(icon, tooltip);
+        button.add_css_class("action");
         button.connect_clicked({
             let send = send.clone();
             move |_| send(make(pane_id))
@@ -4329,8 +4405,8 @@ fn draw_tabbar(state: &Shared, tabbar: &gtk::Box, pane: &Pane, marks: &[Option<A
     manage.append(Some("Close pane"), Some("pane.close"));
     menu.append_section(None, &manage);
     let more = gtk::MenuButton::new();
-    more.set_icon_name("view-more-symbolic");
-    more.add_css_class("flat");
+    more.set_child(Some(&icons::widget(icons::MORE)));
+    more.add_css_class("action");
     more.set_tooltip_text(Some("Pane menu"));
     more.set_menu_model(Some(&menu));
     more.set_create_popup_func({

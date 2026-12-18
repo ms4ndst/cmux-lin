@@ -46,9 +46,10 @@ pub struct NotesPanel {
 
 impl NotesPanel {
     pub fn new(host: Host) -> Self {
-        let icon = gtk::Image::from_icon_name("preferences-system-notifications-symbolic");
+        let icon = crate::icons::widget(crate::icons::BELL);
         let count = gtk::Label::new(None);
         count.add_css_class("notes-count");
+        count.set_valign(gtk::Align::Center);
         count.set_visible(false);
         let face = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         face.append(&icon);

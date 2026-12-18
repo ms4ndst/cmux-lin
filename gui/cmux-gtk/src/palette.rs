@@ -66,8 +66,7 @@ pub struct Palette {
 
 impl Palette {
     pub fn new() -> Self {
-        let entry = gtk::SearchEntry::new();
-        entry.set_placeholder_text(Some("Type a command, workspace or tab"));
+        let entry = crate::icons::search_entry("Type a command, workspace or tab");
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Browse);
         list.set_activate_on_single_click(true);
@@ -358,9 +357,8 @@ fn row_widget(item: &Item) -> gtk::Box {
     row.set_margin_end(4);
     row.append(&text);
     if let Some(shortcut) = &item.shortcut {
-        let keys = gtk::Label::new(Some(shortcut));
-        keys.add_css_class("dim-label");
-        keys.add_css_class("caption");
+        let keys = gtk::Label::new(Some(&shortcut.to_lowercase()));
+        keys.add_css_class("keys");
         keys.set_valign(gtk::Align::Center);
         row.append(&keys);
     }

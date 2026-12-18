@@ -76,8 +76,7 @@ impl FilesView {
         path.add_css_class("caption");
         path.set_margin_start(6);
 
-        let filter = gtk::SearchEntry::new();
-        filter.set_placeholder_text(Some("Filter"));
+        let filter = crate::icons::search_entry("Filter");
         filter.set_margin_start(4);
         filter.set_margin_end(4);
 

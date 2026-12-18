@@ -6,10 +6,7 @@
 //! turn nobody has looked at, an unread notification (by level), an agent
 //! still working.
 
-use std::path::PathBuf;
-
 use gtk::prelude::*;
-use serde_json::Value;
 
 use crate::backend::{Agents, Tab};
 
@@ -86,47 +83,4 @@ pub fn badge(attn: Attn, count: usize) -> gtk::Label {
     label.add_css_class(attn.css());
     label.set_tooltip_text(Some(attn.describe()));
     label
-}
-
-/// Badge colours from the active cmux theme (`~/.config/cmux/cmux-tui.json`,
-/// the file `cmux-theme` writes), so badges match the TUI's notification
-/// accents. Falls back to Catppuccin Mocha.
-pub fn css() -> String {
-    let theme = theme_colors();
-    let pick = |key: &str, fallback: &str| theme.get(key).cloned().unwrap_or_else(|| fallback.to_string());
-    let error = pick("notification_error", "#f38ba8");
-    let warning = pick("notification_warning", "#f9e2af");
-    let info = pick("notification_info", "#89b4fa");
-    let accent = pick("border_active", "#89b4fa");
-    format!(
-        ".att {{ font-weight: bold; margin: 0 4px 0 0; }}\n\
-         .att-blocked, .att-error {{ color: {error}; }}\n\
-         .att-warning {{ color: {warning}; }}\n\
-         .att-info {{ color: {info}; }}\n\
-         .att-done {{ color: {accent}; }}\n\
-         .att-working {{ color: {accent}; opacity: 0.7; }}\n"
-    )
-}
-
-fn theme_colors() -> std::collections::HashMap<String, String> {
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-    let Some(text) = dir.and_then(|dir| std::fs::read_to_string(dir.join("cmux/cmux-tui.json")).ok()) else {
-        return Default::default();
-    };
-    let Ok(config) = serde_json::from_str::<Value>(&text) else { return Default::default() };
-    config
-        .get("theme")
-        .and_then(Value::as_object)
-        .map(|theme| {
-            theme
-                .iter()
-                .filter_map(|(key, value)| {
-                    let color = value.as_str()?;
-                    color.starts_with('#').then(|| (key.clone(), color.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
