@@ -55,6 +55,7 @@ impl MachinesView {
         hint.set_xalign(0.0);
         hint.set_margin_start(6);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        root.add_css_class("side-view");
         root.append(&entry);
         root.append(&hint);
         root.append(&scroller);

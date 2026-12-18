@@ -96,3 +96,15 @@ pub fn search_entry(placeholder: &str) -> gtk::SearchEntry {
     }
     entry
 }
+
+/// A shortcut as key caps: `Ctrl+Shift+P` → [Ctrl] [Shift] [P].
+pub fn key_chips(shortcut: &str) -> gtk::Box {
+    let keys = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    keys.set_valign(gtk::Align::Center);
+    for key in shortcut.split('+') {
+        let cap = gtk::Label::new(Some(key));
+        cap.add_css_class("kbd");
+        keys.append(&cap);
+    }
+    keys
+}

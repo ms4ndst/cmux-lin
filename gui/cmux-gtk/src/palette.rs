@@ -357,10 +357,7 @@ fn row_widget(item: &Item) -> gtk::Box {
     row.set_margin_end(4);
     row.append(&text);
     if let Some(shortcut) = &item.shortcut {
-        let keys = gtk::Label::new(Some(&shortcut.to_lowercase()));
-        keys.add_css_class("keys");
-        keys.set_valign(gtk::Align::Center);
-        row.append(&keys);
+        row.append(&crate::icons::key_chips(shortcut));
     }
     row
 }

@@ -197,8 +197,10 @@ pub struct Palette {
     pub info: Rgb,
     /// Behind the terminal grid.
     pub pane: Rgb,
-    /// The chrome font families, best first.
-    pub fonts: Vec<String>,
+    /// The interface font families, best first.
+    pub ui_fonts: Vec<String>,
+    /// Monospace families for shortcuts, branches, ports and counts.
+    pub mono_fonts: Vec<String>,
 }
 
 /// The default when the theme names nothing: night sea with a vermilion
@@ -312,7 +314,8 @@ pub fn palette() -> Palette {
         success: read(success),
         info: read(info),
         pane,
-        fonts: chrome_fonts(theme_name(config.as_ref()).as_deref()),
+        ui_fonts: ui_fonts(),
+        mono_fonts: chrome_fonts(theme_name(config.as_ref()).as_deref()),
     }
 }
 
@@ -394,6 +397,21 @@ pub fn has_nerd_font() -> bool {
     installed().iter().any(|f| f.contains("nerd font"))
 }
 
+/// A clean sans for the interface: Inter if installed, else the desktop's.
+fn ui_fonts() -> Vec<String> {
+    let have = installed();
+    let mut fonts: Vec<String> =
+        ["Inter", "Adwaita Sans", "Cantarell"].iter().filter(|f| have.contains(&f.to_lowercase())).map(|f| f.to_string()).collect();
+    // A Nerd Font after the sans fonts, so icon glyphs inside interface
+    // text (placeholders, labels) come from it and not some other font's
+    // private-use characters.
+    if let Some(nerd) = ["JetBrainsMono Nerd Font", "Symbols Nerd Font"].iter().find(|f| have.contains(&f.to_lowercase())) {
+        fonts.push(nerd.to_string());
+    }
+    fonts.push("sans-serif".into());
+    fonts
+}
+
 fn chrome_fonts(theme: Option<&str>) -> Vec<String> {
     let have = installed();
     let wanted = theme.and_then(|name| {
@@ -426,227 +444,237 @@ pub struct TerminalColors {
 
 // --- the style sheet ------------------------------------------------------
 
+fn family_list(fonts: &[String]) -> String {
+    fonts
+        .iter()
+        .map(|f| if f == "monospace" || f == "sans-serif" { f.clone() } else { format!("\"{f}\"") })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The whole window's CSS, from the palette.
+///
+/// The frame (header, sidebar, backdrop, footer) is one colour with no
+/// rules between its parts; panes float on it as rounded cards, each with
+/// its tab strip inside, and the focused one is outlined in the accent.
 pub fn css(p: &Palette) -> String {
-    let fonts = p.fonts.iter().map(|f| if f == "monospace" { f.clone() } else { format!("\"{f}\"") }).collect::<Vec<_>>().join(", ");
+    let ui = family_list(&p.ui_fonts);
+    let mono = family_list(&p.mono_fonts);
+    let frame = p.mantle.hex();
     let base = p.base.hex();
-    let mantle = p.mantle.hex();
     let crust = p.crust.hex();
     let surface = p.surface.hex();
     let surface1 = p.surface1.hex();
     let outline = p.outline.hex();
-    let border = p.outline.mix(p.base, 0.15).hex();
-    let line = p.surface.mix(p.outline, 0.35).hex();
+    let soft = p.surface.alpha(0.55);
+    let hairline = p.outline.alpha(if p.dark { 0.45 } else { 0.55 });
     let text = p.text.hex();
     let subtext = p.subtext.hex();
     let muted = p.muted.hex();
     let accent = p.accent.hex();
     let on_accent = p.on_accent.hex();
-    let accent_hover = p.accent.mix(p.text, 0.18).hex();
-    let tint = p.accent.alpha(0.13);
-    let tint_strong = p.accent.alpha(0.22);
+    let accent_hover = p.accent.mix(p.text, 0.15).hex();
+    let tint = p.accent.alpha(0.14);
+    let tint_strong = p.accent.alpha(0.24);
     let selection = p.accent.alpha(0.35);
-    let hover = p.surface.alpha(0.7);
+    let ring = p.accent.alpha(0.75);
     let error = p.error.hex();
     let error_tint = p.error.alpha(0.12);
     let warning = p.warning.hex();
     let success = p.success.hex();
     let info = p.info.hex();
     let pane = p.pane.hex();
-    let shadow = if p.dark { "rgba(0,0,0,0.45)" } else { "rgba(0,0,0,0.18)" };
+    // The tab strip inside a card: a step from the terminal towards the frame.
+    let strip = p.pane.mix(p.mantle, 0.45).hex();
+    let shadow = if p.dark { "rgba(0,0,0,0.40)" } else { "rgba(0,0,0,0.12)" };
+    let card_shadow = if p.dark { "rgba(0,0,0,0.25)" } else { "rgba(0,0,0,0.06)" };
 
     format!(
         r#"
 /* ── base ───────────────────────────────────────────────────────── */
-* {{ outline-color: {accent}; }}
-window {{
-  background-color: {base}; color: {text};
-  font-family: {fonts}; font-size: 10pt;
-}}
-window.cmux {{ background-color: {mantle}; }}
+* {{ outline-color: {ring}; outline-width: 2px; outline-offset: -2px; }}
+window {{ background-color: {base}; color: {text}; font-family: {ui}; font-size: 10pt; }}
+window.cmux {{ background-color: {frame}; }}
+.mono, .kbd, .ws-details, .view-meta, .keys, .notes-count, .glyph, .status, .brand-mark, .att {{ font-family: {mono}; }}
 label.dim-label, .dim-label {{ color: {muted}; opacity: 1; }}
-label.caption, .caption {{ font-size: 8.5pt; }}
-tooltip, tooltip.background {{
-  background-color: {mantle}; color: {text}; border: 1px solid {border}; border-radius: 6px;
-}}
+label.caption, .caption {{ font-size: 9pt; }}
+tooltip, tooltip.background {{ background-color: {surface}; color: {text}; border: 1px solid {hairline}; border-radius: 8px; padding: 2px; }}
 tooltip label {{ color: {text}; }}
 selection {{ background-color: {selection}; color: {text}; }}
 scrollbar {{ background: transparent; border: none; }}
-scrollbar slider {{ background-color: {surface1}; min-width: 4px; min-height: 4px; border-radius: 4px; border: none; }}
+scrollbar slider {{ background-color: {surface1}; min-width: 4px; min-height: 4px; border-radius: 999px; border: none; }}
 scrollbar slider:hover {{ background-color: {outline}; }}
-separator {{ background-color: {line}; min-width: 1px; min-height: 1px; }}
-paned > separator {{ background: {line}; min-width: 1px; min-height: 1px; }}
+separator {{ background-color: {hairline}; min-width: 1px; min-height: 1px; }}
+paned.shell > separator {{ background: transparent; min-width: 1px; }}
+.stage paned > separator {{ background: transparent; min-width: 8px; min-height: 8px; }}
 
-/* ── header bar ─────────────────────────────────────────────────── */
-headerbar {{
-  background: {mantle}; color: {text}; border-bottom: 1px solid {line};
-  box-shadow: none; min-height: 40px; padding: 0 6px;
-}}
-headerbar .title {{ color: {subtext}; font-weight: normal; }}
-headerbar windowcontrols button {{ color: {subtext}; min-width: 24px; min-height: 24px; padding: 0; background: none; box-shadow: none; }}
+/* ── header ─────────────────────────────────────────────────────── */
+headerbar {{ background: {frame}; color: {text}; border: none; box-shadow: none; min-height: 46px; padding: 0 8px; }}
+headerbar .title {{ color: {subtext}; }}
+headerbar windowcontrols button {{ color: {muted}; min-width: 26px; min-height: 26px; padding: 0; background: none; box-shadow: none; border-radius: 999px; }}
 headerbar windowcontrols button image {{ background: none; box-shadow: none; }}
-headerbar windowcontrols button:hover {{ color: {error}; background: none; }}
-button.launcher {{
-  background-color: {crust}; border: 1px solid {line}; border-radius: 8px;
-  padding: 3px 12px; color: {muted};
-}}
-button.launcher:hover {{ border-color: {accent}; background-color: {crust}; }}
-button.launcher .glyph {{ color: {accent}; }}
-button.launcher .keys {{ color: {muted}; font-size: 8.5pt; }}
-button.brand-add {{ background-color: {accent}; color: {on_accent}; font-weight: bold; padding: 2px 12px; }}
+headerbar windowcontrols button:hover {{ color: {text}; background-color: {soft}; }}
+headerbar windowcontrols button.close:hover {{ color: {error}; }}
+button.launcher {{ background-color: {soft}; border: 1px solid transparent; border-radius: 9px; padding: 4px 6px 4px 12px; color: {muted}; }}
+button.launcher:hover {{ background-color: {surface}; border-color: {hairline}; color: {subtext}; }}
+button.launcher .glyph {{ color: {muted}; }}
+button.brand-add {{ background-color: {accent}; color: {on_accent}; font-weight: 600; padding: 3px 12px; border-radius: 8px; }}
 button.brand-add label {{ color: {on_accent}; }}
-button.brand-add:hover {{ background-color: {accent_hover}; color: {on_accent}; }}
+button.brand-add:hover {{ background-color: {accent_hover}; }}
 
-/* ── buttons and inputs ─────────────────────────────────────────── */
+/* ── controls ───────────────────────────────────────────────────── */
 button, menubutton > button {{
   background: none; background-color: transparent; color: {subtext};
-  border: 1px solid transparent; border-radius: 6px; box-shadow: none; text-shadow: none;
-  padding: 2px 8px; min-height: 22px;
+  border: 1px solid transparent; border-radius: 7px; box-shadow: none; text-shadow: none;
+  padding: 3px 8px; min-height: 22px;
 }}
-button:hover, menubutton > button:hover {{ background-color: {surface}; color: {text}; }}
-button:active, button:checked, menubutton > button:checked {{ background-color: {surface1}; color: {accent}; }}
-button:disabled {{ opacity: 0.45; }}
-button.suggested-action {{ background-color: {accent}; color: {on_accent}; font-weight: bold; }}
+button:hover, menubutton > button:hover {{ background-color: {soft}; color: {text}; }}
+button:active, button:checked, menubutton > button:checked {{ background-color: {surface}; color: {text}; }}
+button:disabled {{ opacity: 0.4; }}
+button.suggested-action {{ background-color: {accent}; color: {on_accent}; font-weight: 600; }}
 button.suggested-action:hover {{ background-color: {accent_hover}; }}
-button.destructive-action {{ color: {error}; border-color: {error}; }}
+button.destructive-action {{ color: {error}; }}
 button.destructive-action:hover {{ background-color: {error_tint}; }}
-button .glyph, .glyph {{ font-size: 10.5pt; }}
-entry, searchentry, entry.search, spinbutton {{
-  background-color: {crust}; color: {text}; border: 1px solid {line}; border-radius: 8px;
-  box-shadow: none; padding: 2px 8px; min-height: 26px; caret-color: {accent};
+.glyph {{ font-size: 10.5pt; }}
+.kbd {{
+  font-size: 7.5pt; color: {subtext}; background-color: {soft}; border: 1px solid {hairline};
+  border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; min-height: 16px;
 }}
-entry:focus-within, searchentry:focus-within, spinbutton:focus-within {{ border-color: {accent}; }}
+entry, searchentry, entry.search, spinbutton {{
+  background-color: {crust}; color: {text}; border: 1px solid {hairline}; border-radius: 8px;
+  box-shadow: none; padding: 3px 10px; min-height: 28px; caret-color: {accent};
+}}
+entry:focus-within, searchentry:focus-within, spinbutton:focus-within {{ border-color: {accent}; box-shadow: 0 0 0 3px {tint}; }}
 entry > text > placeholder, text > placeholder {{ color: {muted}; }}
-entry image, searchentry image {{ color: {accent}; -gtk-icon-style: symbolic; }}
+entry image, searchentry image {{ color: {muted}; -gtk-icon-style: symbolic; }}
 entry.error {{ color: {error}; border-color: {error}; }}
 spinbutton > text {{ background: none; }}
 spinbutton > button {{ border: none; }}
-dropdown > button, fontbutton > button {{ border: 1px solid {line}; background-color: {crust}; }}
+dropdown > button, fontbutton > button {{ border: 1px solid {hairline}; background-color: {crust}; }}
 dropdown > button:hover, fontbutton > button:hover {{ border-color: {accent}; }}
 textview, textview text {{ background-color: {crust}; color: {text}; caret-color: {accent}; }}
 checkbutton {{ color: {subtext}; }}
-checkbutton check {{
-  background-color: {crust}; border: 1px solid {border}; border-radius: 4px;
-  min-width: 14px; min-height: 14px; color: {on_accent}; box-shadow: none;
-}}
+checkbutton check {{ background-color: {crust}; border: 1px solid {outline}; border-radius: 5px; min-width: 15px; min-height: 15px; color: {on_accent}; box-shadow: none; }}
 checkbutton check:checked {{ background-color: {accent}; border-color: {accent}; }}
-checkbutton:hover check {{ border-color: {accent}; }}
-switch {{ background-color: {surface1}; border: 1px solid {border}; border-radius: 999px; }}
-switch:checked {{ background-color: {accent}; border-color: {accent}; }}
-switch slider {{ background-color: {text}; border-radius: 999px; box-shadow: none; border: none; }}
+switch {{ background-color: {surface1}; border: none; border-radius: 999px; padding: 2px; }}
+switch:checked {{ background-color: {accent}; }}
+switch slider {{ background-color: {text}; border-radius: 999px; box-shadow: 0 1px 2px {card_shadow}; border: none; min-width: 18px; min-height: 18px; }}
 switch:checked slider {{ background-color: {on_accent}; }}
 
 /* ── popovers and menus ─────────────────────────────────────────── */
 popover, popover.background {{ background: none; border: none; box-shadow: none; padding: 0; }}
 popover > contents {{
-  background-color: {base}; color: {text}; border: 1px solid {border};
-  border-radius: 8px; padding: 6px; box-shadow: 0 6px 24px {shadow};
+  background-color: {base}; color: {text}; border: 1px solid {hairline};
+  border-radius: 12px; padding: 6px; box-shadow: 0 12px 32px {shadow};
 }}
-popover > arrow {{ background-color: {base}; border: 1px solid {border}; }}
-popover.menu > contents {{ padding: 4px; }}
-popover.menu modelbutton {{ color: {text}; border-radius: 5px; padding: 4px 10px; min-height: 24px; }}
+popover > arrow {{ background-color: {base}; border: 1px solid {hairline}; }}
+popover.menu modelbutton {{ color: {text}; border-radius: 7px; padding: 5px 10px; min-height: 26px; }}
 popover.menu modelbutton:hover, popover.menu modelbutton:selected {{ background-color: {tint_strong}; color: {text}; }}
-popover.menu modelbutton accelerator {{ color: {muted}; }}
+popover.menu modelbutton accelerator {{ color: {muted}; font-family: {mono}; font-size: 8.5pt; }}
 popover.menu modelbutton arrow {{ color: {muted}; }}
-popover.menu separator {{ margin: 4px 6px; }}
+popover.menu separator {{ margin: 4px 8px; }}
 popover.menu check, popover.menu radio {{ color: {accent}; }}
-popover label.heading, .heading {{ color: {subtext}; font-weight: bold; letter-spacing: 1px; }}
-
-/* ── fieldset: a box with its title cut into the border ─────────── */
-.fieldset {{ border: 1px solid {border}; border-radius: 6px; padding: 12px 4px 4px 4px; }}
-.fieldset-title {{
-  color: {subtext}; font-size: 8.5pt; letter-spacing: 1px; padding: 0 6px;
-  background-color: {mantle};
-}}
-.fieldset-title .count {{ color: {accent}; font-weight: bold; }}
+.heading {{ color: {text}; font-weight: 600; }}
 
 /* ── sidebar ────────────────────────────────────────────────────── */
-.cmux-sidebar {{ background-color: {mantle}; color: {text}; }}
+.cmux-sidebar {{ background-color: {frame}; color: {text}; }}
 .cmux-sidebar list, .cmux-sidebar scrolledwindow, .cmux-sidebar viewport {{ background: transparent; color: {text}; }}
-.brand {{ color: {accent}; font-weight: 800; letter-spacing: 3px; font-size: 10.5pt; }}
-.brand-sub {{ color: {muted}; font-size: 8.5pt; }}
-.seg {{ border: 1px solid {border}; border-radius: 6px; padding: 0; }}
-.seg button {{ border-radius: 0; border: none; border-right: 1px solid {border}; padding: 2px 6px; color: {subtext}; font-size: 9pt; }}
-.seg button:last-child {{ border-right: none; border-radius: 0 5px 5px 0; }}
-.seg button:first-child {{ border-radius: 5px 0 0 5px; }}
-.seg button:checked {{ color: {accent}; background-color: {tint}; }}
-list.nav {{ background: transparent; }}
-list.nav > row {{
-  background: transparent; color: {subtext}; border-radius: 6px; margin: 1px 6px;
-  padding: 0 4px 0 8px; border-left: 2px solid transparent; min-height: 0;
+.brand-mark {{
+  background-color: {accent}; color: {on_accent}; border-radius: 8px;
+  min-width: 30px; min-height: 30px; font-family: {mono}; font-size: 11pt; font-weight: bold;
 }}
-list.nav > row:hover {{ background-color: {hover}; color: {text}; }}
-list.nav > row:selected {{ background-color: {tint}; color: {text}; border-left-color: {accent}; }}
-list.nav > row:selected .ws-name {{ color: {accent}; font-weight: bold; }}
-.ws-name {{ color: {text}; }}
-.ws-title {{ color: {muted}; font-size: 8.5pt; }}
-.ws-description {{ color: {subtext}; font-size: 8.5pt; font-style: italic; }}
-.ws-details {{ color: {info}; font-size: 8.5pt; }}
+.brand {{ color: {text}; font-weight: 700; font-size: 12pt; }}
+.brand-sub {{ color: {muted}; font-size: 9pt; }}
+.seg {{ background-color: {soft}; border-radius: 9px; padding: 2px; }}
+.seg button {{ border-radius: 7px; border: none; padding: 3px 6px; color: {muted}; font-size: 9pt; font-weight: 500; }}
+.seg button:hover {{ background: none; color: {text}; }}
+.seg button:checked {{ background-color: {base}; color: {text}; box-shadow: 0 1px 3px {card_shadow}; }}
+.section-title {{ color: {muted}; font-size: 8.5pt; font-weight: 600; letter-spacing: 0.5px; margin: 12px 0 0 4px; }}
+.card {{ background-color: {soft}; border-radius: 10px; padding: 4px 0; }}
+list.nav {{ background: transparent; }}
+list.nav > row {{ background: transparent; color: {subtext}; border-radius: 9px; margin: 1px 8px; padding: 0 6px 0 8px; min-height: 0; }}
+list.nav > row:hover {{ background-color: {soft}; color: {text}; }}
+list.nav > row:selected {{ background-color: {surface}; color: {text}; box-shadow: inset 3px 0 {accent}; }}
+.card list.nav > row {{ margin: 0 4px; }}
+.card list.nav > row:selected {{ background-color: {surface}; box-shadow: none; }}
+.ws-name {{ color: {text}; font-weight: 500; }}
+list.nav > row:selected .ws-name {{ font-weight: 600; }}
+.ws-title {{ color: {muted}; font-size: 9pt; }}
+.ws-description {{ color: {subtext}; font-size: 9pt; }}
+.ws-details {{ color: {info}; font-size: 8pt; }}
 .agent-title {{ color: {text}; }}
 .agent-place {{ color: {muted}; font-size: 8.5pt; }}
-list.nav > row.drop-hover {{ background-color: {tint_strong}; }}
 
-/* ── screens strip (a view title, then underlined tabs) ─────────── */
-.screen-strip {{ background-color: {base}; border-bottom: 1px solid {line}; padding: 0 8px; min-height: 32px; }}
-.view-title {{ color: {accent}; font-weight: bold; letter-spacing: 2px; margin-right: 10px; }}
-.view-meta {{ color: {muted}; font-size: 8.5pt; margin-left: 10px; }}
-.screen-strip button {{ padding: 4px 8px; min-height: 0; border: none; border-bottom: 2px solid transparent; border-radius: 0; color: {subtext}; }}
-.screen-strip button:hover {{ color: {text}; background: none; }}
-.screen-strip button.tab-active {{ color: {accent}; border-bottom-color: {accent}; background: none; }}
-.screen-strip button.tab-close {{ padding: 0 3px; color: {muted}; border-bottom: none; }}
+/* ── workarea: the strip of screens, then the panes ─────────────── */
+.workarea {{ background-color: {frame}; }}
+.stage {{ background-color: {frame}; padding: 0 8px 8px 0; }}
+.screen-strip {{ background: transparent; padding: 4px 8px 6px 4px; min-height: 30px; }}
+.view-title {{ color: {text}; font-weight: 700; font-size: 11pt; margin: 0 10px 0 4px; }}
+.view-meta {{ color: {muted}; font-size: 8pt; margin-left: 10px; }}
+.screen-strip button {{ padding: 3px 10px; min-height: 0; border-radius: 999px; color: {muted}; }}
+.screen-strip button:hover {{ color: {text}; background-color: {soft}; }}
+.screen-strip button.tab-active {{ color: {text}; background-color: {surface}; }}
+.screen-strip button.tab-close {{ padding: 2px 4px; color: {muted}; background: none; }}
 .screen-strip button.tab-close:hover {{ color: {error}; }}
 
-/* ── panes and their tab strips ─────────────────────────────────── */
-.pane, .pane vte-terminal {{ background-color: {pane}; }}
-.pane-tabs {{ background-color: {base}; border-bottom: 1px solid {line}; padding: 2px 4px; min-height: 28px; }}
-.pane.focused .pane-tabs {{ box-shadow: inset 0 2px {accent}; }}
-.pane-tabs .tab-group {{ border-radius: 6px; margin: 1px 1px; }}
-.pane-tabs .tab-group:hover {{ background-color: {hover}; }}
-.pane-tabs button {{ padding: 1px 8px; min-height: 0; color: {muted}; }}
+/* ── panes as cards ─────────────────────────────────────────────── */
+.pane {{
+  background-color: {pane}; border-radius: 10px; border: 1px solid {hairline};
+  box-shadow: 0 2px 8px {card_shadow};
+}}
+.pane.focused {{ border-color: {ring}; }}
+.pane vte-terminal {{ background-color: {pane}; padding: 4px 10px 6px 10px; }}
+.pane-tabs {{ background-color: {strip}; padding: 4px 6px 0 6px; min-height: 30px; }}
+.pane-tabs .tab-group {{ border-radius: 8px 8px 0 0; margin: 0 1px; }}
+.pane-tabs .tab-group:hover {{ background-color: {soft}; }}
+.pane-tabs .tab-group.active {{ background-color: {pane}; }}
+.pane-tabs button {{ padding: 3px 4px 3px 10px; min-height: 0; color: {muted}; background: none; }}
 .pane-tabs .tab-group button:hover {{ background: none; color: {text}; }}
-.pane-tabs .tab-group.active {{ background-color: {surface}; }}
 .pane-tabs .tab-group.active button.tab {{ color: {text}; }}
-.pane.focused .pane-tabs .tab-group.active button.tab {{ color: {accent}; }}
-.pane-tabs button.tab-close {{ padding: 0 4px 0 0; min-width: 0; color: {muted}; }}
+.pane-tabs button.tab-close {{ padding: 0 8px 0 4px; min-width: 0; color: transparent; }}
+.pane-tabs .tab-group:hover button.tab-close, .pane-tabs .tab-group.active button.tab-close {{ color: {muted}; }}
 .pane-tabs .tab-group button.tab-close:hover {{ color: {error}; }}
-.pane-tabs button.action {{ padding: 1px 6px; color: {muted}; }}
-.pane-tabs button.action:hover {{ color: {accent}; background-color: {surface}; }}
-.pane.flash {{ box-shadow: inset 0 0 0 2px {accent}; }}
-.column-handle {{ min-width: 3px; background-color: {line}; }}
-.column-handle:hover {{ background-color: {accent}; }}
-.browser-bar, .find-bar {{ background-color: {base}; border-bottom: 1px solid {line}; padding: 3px 6px; }}
-.browser-bar entry, .find-bar entry {{ min-height: 22px; }}
+.pane-tabs button.action {{ padding: 2px 7px; margin-bottom: 4px; color: {muted}; border-radius: 6px; }}
+.pane-tabs button.action:hover {{ color: {text}; background-color: {soft}; }}
+.pane.flash {{ box-shadow: 0 0 0 3px {accent}; }}
+.column-handle {{ min-width: 8px; background: transparent; }}
+.column-handle:hover {{ background-color: {tint}; }}
+.browser-bar, .find-bar {{ background-color: {pane}; border-bottom: 1px solid {hairline}; padding: 4px 8px; }}
+.browser-bar entry, .find-bar entry {{ min-height: 24px; border-radius: 999px; }}
 
-/* ── footer: status and key hints ───────────────────────────────── */
-.footer {{ background-color: {mantle}; border-top: 1px solid {line}; padding: 3px 12px; min-height: 22px; }}
-.status {{ color: {success}; font-weight: bold; font-size: 8.5pt; }}
+/* ── footer ─────────────────────────────────────────────────────── */
+.footer {{ background-color: {frame}; padding: 0 12px 6px 14px; min-height: 22px; }}
+.status {{ color: {success}; font-weight: 600; font-size: 8.5pt; }}
 .status.busy {{ color: {warning}; }}
 .status.error {{ color: {error}; }}
-.footer-info {{ color: {subtext}; font-size: 8.5pt; }}
+.footer-info {{ color: {muted}; font-size: 8.5pt; }}
 .hints {{ color: {muted}; font-size: 8.5pt; }}
 
-/* ── command palette (a rofi-style popup) ───────────────────────── */
+/* ── command palette ────────────────────────────────────────────── */
 .palette {{
-  background-color: {base}; color: {text}; border: 1px solid {accent}; border-radius: 10px;
-  padding: 10px; box-shadow: 0 10px 32px {shadow};
+  background-color: {base}; color: {text}; border: 1px solid {hairline}; border-radius: 14px;
+  padding: 10px; box-shadow: 0 20px 48px {shadow};
 }}
-.palette entry {{ margin-bottom: 4px; }}
+.palette entry {{ margin-bottom: 6px; min-height: 34px; font-size: 11pt; background-color: {crust}; }}
 .palette list {{ background: transparent; }}
-.palette list > row {{ border-radius: 6px; padding: 3px 6px; color: {subtext}; border-left: 2px solid transparent; }}
-.palette list > row:selected {{ background-color: {tint_strong}; color: {text}; border-left-color: {accent}; }}
+.palette list > row {{ border-radius: 8px; padding: 4px 8px; margin: 0; color: {subtext}; }}
+.palette list > row:selected {{ background-color: {tint_strong}; color: {text}; }}
 .palette list > row:selected label {{ color: {text}; }}
-.palette .keys {{ color: {accent}; font-size: 8.5pt; }}
+.palette .keys {{ color: {muted}; font-size: 8pt; }}
 
-/* ── side views (files, ssh) and the notification panel ─────────── */
+.side-view {{ padding: 0 10px; }}
+.side-view list.navigation-sidebar > row {{ margin: 1px 0; }}
+
+/* ── side views and the notification panel ──────────────────────── */
 list.navigation-sidebar {{ background: transparent; }}
-list.navigation-sidebar > row {{ border-radius: 6px; margin: 1px 4px; padding: 3px 6px; color: {subtext}; border-left: 2px solid transparent; }}
-list.navigation-sidebar > row:hover {{ background-color: {hover}; color: {text}; }}
-list.navigation-sidebar > row:selected {{ background-color: {tint}; color: {text}; border-left-color: {accent}; }}
-list.navigation-sidebar image {{ color: {accent}; }}
+list.navigation-sidebar > row {{ border-radius: 8px; margin: 1px 6px; padding: 3px 8px; color: {subtext}; }}
+list.navigation-sidebar > row:hover {{ background-color: {soft}; color: {text}; }}
+list.navigation-sidebar > row:selected {{ background-color: {surface}; color: {text}; }}
+list.navigation-sidebar image {{ color: {muted}; }}
 .notes-count {{ color: {on_accent}; background-color: {accent}; border-radius: 999px; padding: 0 5px; font-size: 7.5pt; font-weight: bold; }}
 
 /* ── attention badges ───────────────────────────────────────────── */
-.att {{ font-weight: bold; margin: 0 5px 0 0; }}
+.att {{ font-weight: bold; margin: 0 6px 0 0; }}
 .att-blocked, .att-error {{ color: {error}; }}
 .att-warning {{ color: {warning}; }}
 .att-info {{ color: {info}; }}

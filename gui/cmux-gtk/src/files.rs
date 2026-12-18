@@ -90,6 +90,7 @@ impl FilesView {
             .build();
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        root.add_css_class("side-view");
         root.append(&bar);
         root.append(&path);
         root.append(&filter);

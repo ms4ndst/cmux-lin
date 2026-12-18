@@ -265,8 +265,9 @@ struct Ui {
 }
 
 /// The key hints at the right of the footer.
-const FOOTER_HINTS: &str =
-    "ctrl+shift+p palette  ·  t tab  ·  e split  ·  o split down  ·  f find  ·  w close  ·  ctrl+shift+y view";
+const FOOTER_HINTS: &[(&str, &str)] =
+    &[("Ctrl+Shift+T", "New tab"), ("Ctrl+Shift+E", "Split"), ("Ctrl+Shift+F", "Find"), ("Ctrl+Shift+Y", "Sidebar view")];
+
 
 type Shared = Rc<RefCell<State>>;
 
@@ -330,14 +331,12 @@ fn build_ui(app: &gtk::Application, session: &str) {
     let launcher = {
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         inner.append(&icons::widget(icons::SEARCH));
-        let hint = gtk::Label::new(Some("commands, workspaces, tabs, themes"));
+        let hint = gtk::Label::new(Some("Search commands, workspaces, tabs…"));
         hint.set_hexpand(true);
         hint.set_xalign(0.0);
         hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
         inner.append(&hint);
-        let keys = gtk::Label::new(Some("ctrl+shift+p"));
-        keys.add_css_class("keys");
-        inner.append(&keys);
+        inner.append(&icons::key_chips("Ctrl+Shift+P"));
         let button = gtk::Button::new();
         button.set_child(Some(&inner));
         button.add_css_class("launcher");
@@ -403,30 +402,25 @@ fn build_ui(app: &gtk::Application, session: &str) {
     let agents_list = gtk::ListBox::new();
     agents_list.add_css_class("nav");
     agents_list.set_activate_on_single_click(true);
-    let agents_heading = gtk::Label::new(Some("AGENTS"));
-    agents_heading.add_css_class("fieldset-title");
+    let agents_heading = gtk::Label::new(Some("Agents"));
+    agents_heading.set_xalign(0.0);
+    agents_heading.add_css_class("section-title");
     let agents_scroller = gtk::ScrolledWindow::builder()
         .child(&agents_list)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .max_content_height(320)
         .build();
-    // A box with its title cut into the top border.
-    let agents_frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    agents_frame.add_css_class("fieldset");
-    agents_frame.set_margin_top(8);
-    agents_frame.append(&agents_scroller);
-    let agents_overlay = gtk::Overlay::new();
-    agents_overlay.set_child(Some(&agents_frame));
-    agents_heading.set_halign(gtk::Align::Start);
-    agents_heading.set_valign(gtk::Align::Start);
-    agents_heading.set_margin_start(12);
-    agents_overlay.add_overlay(&agents_heading);
-    let agents_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    agents_box.set_margin_start(8);
-    agents_box.set_margin_end(8);
-    agents_box.set_margin_bottom(8);
-    agents_box.append(&agents_overlay);
+    // A section title over a card.
+    let agents_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    agents_card.add_css_class("card");
+    agents_card.append(&agents_scroller);
+    let agents_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    agents_box.set_margin_start(10);
+    agents_box.set_margin_end(10);
+    agents_box.set_margin_bottom(10);
+    agents_box.append(&agents_heading);
+    agents_box.append(&agents_card);
     agents_box.set_visible(false);
     let workspaces_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
     workspaces_page.append(&workspaces_scroller);
@@ -475,20 +469,27 @@ fn build_ui(app: &gtk::Application, session: &str) {
     switcher.set_margin_top(4);
     switcher.set_margin_bottom(8);
     // Brand and session, at the top of the sidebar.
-    let brand = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let brand = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     brand.set_margin_start(14);
     brand.set_margin_end(14);
-    brand.set_margin_top(12);
-    brand.set_margin_bottom(8);
-    let brand_name = gtk::Label::new(Some(&icons::prefix(icons::TERMINAL, " CMUX")));
+    brand.set_margin_top(14);
+    brand.set_margin_bottom(12);
+    let mark = gtk::Label::new(Some(&icons::prefix(icons::TERMINAL, "").trim().to_string()));
+    mark.add_css_class("brand-mark");
+    mark.set_valign(gtk::Align::Center);
+    let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    names.set_valign(gtk::Align::Center);
+    let brand_name = gtk::Label::new(Some("cmux"));
     brand_name.set_xalign(0.0);
     brand_name.add_css_class("brand");
-    let brand_session = gtk::Label::new(Some(&format!("session {session}")));
+    let brand_session = gtk::Label::new(Some(&format!("{session} session")));
     brand_session.set_xalign(0.0);
     brand_session.set_ellipsize(gtk::pango::EllipsizeMode::End);
     brand_session.add_css_class("brand-sub");
-    brand.append(&brand_name);
-    brand.append(&brand_session);
+    names.append(&brand_name);
+    names.append(&brand_session);
+    brand.append(&mark);
+    brand.append(&names);
     switcher.set_tooltip_text(Some("Workspaces / Files / SSH (Ctrl+Shift+Y)"));
     let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 2);
     sidebar.add_css_class("cmux-sidebar");
@@ -511,24 +512,41 @@ fn build_ui(app: &gtk::Application, session: &str) {
     // Footer: connection state, the status line, key hints.
     let live_mark = gtk::Label::new(None);
     live_mark.add_css_class("status");
-    let hints = gtk::Label::new(Some(FOOTER_HINTS));
-    hints.add_css_class("hints");
-    hints.set_hexpand(true);
-    hints.set_xalign(1.0);
-    hints.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    let hints_row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    for (keys, what) in FOOTER_HINTS {
+        let hint = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        hint.append(&icons::key_chips(keys));
+        let label = gtk::Label::new(Some(what));
+        label.add_css_class("hints");
+        hint.append(&label);
+        hints_row.append(&hint);
+    }
+    // Clipped rather than widening the window when it's narrow.
+    let hints = gtk::ScrolledWindow::builder()
+        .child(&hints_row)
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .hexpand(true)
+        .halign(gtk::Align::End)
+        .build();
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     footer.add_css_class("footer");
     footer.append(&live_mark);
     footer.append(&status);
     footer.append(&hints);
 
+    // The work area: a backdrop the panes float on as cards.
+    content.add_css_class("stage");
     let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    right.add_css_class("workarea");
     let screens = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     screens.add_css_class("screen-strip");
     right.append(&screens);
     right.append(&content);
 
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+    paned.add_css_class("shell");
     paned.set_start_child(Some(&sidebar));
     paned.set_end_child(Some(&right));
     paned.set_resize_start_child(false);
@@ -3434,7 +3452,7 @@ fn draw_screens(state: &Shared, ui: &Ui, ws: Option<&Workspace>) {
     };
     ui.screens.set_visible(true);
     let ws_name = if ws.name.is_empty() { format!("Workspace {}", ws.id) } else { ws.name.clone() };
-    let view_title = gtk::Label::new(Some(&ws_name.to_uppercase()));
+    let view_title = gtk::Label::new(Some(&ws_name));
     view_title.add_css_class("view-title");
     ui.screens.append(&view_title);
     let (ctl, agents) = {
@@ -4151,6 +4169,8 @@ fn new_pane_view(state: &Shared, id: u64) -> PaneView {
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("pane");
+    // A rounded card: clip the terminal and page to its corners.
+    root.set_overflow(gtk::Overflow::Hidden);
     install_pane_actions(state, &root, &tabbar, id);
     install_tab_drop(state, &tabbar, &tabbar, id);
     install_tab_drop(state, &stack, &tabbar, id);
