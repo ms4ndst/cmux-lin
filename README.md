@@ -157,6 +157,7 @@ Layering follows the "pane one notch above the app" rule: `status_bg` (and inact
 cmux-theme list              # installed themes, * marks the active one
 cmux-theme set mocha-mauve   # switch (also: mocha-blue, mocha-contrast, latte-light, default, sw-*)
 cmux-theme cycle             # next theme
+cmux-theme auto              # follow the desktop theme (see below)
 cmux-theme install <file>    # add your own theme (a JSON file shaped like assets/themes/*)
 ```
 
@@ -165,6 +166,16 @@ Switching swaps only the `theme` section of `~/.config/cmux/cmux-tui.json` (ever
 - **In the TUI:** `Ctrl-b T` cycles. Right-click the tab bar's `+` button for a menu of every installed theme (plus `Default (upstream)`), kept in sync with `~/.config/cmux/themes/` by `scripts/install-theme-picker.py` on every install.
 - **In cmux-gtk:** ☰ → **Theme**.
 - `cycle` goes Mocha Blue → Latte → Mocha Mauve → Mocha Contrast, then the rest alphabetically, so consecutive themes look clearly different (the three Mocha accents are near-twins).
+
+### Following the desktop theme
+
+`cmux-theme auto` makes cmux match whatever theme the desktop uses, from the [linux-postinstall](../linux-postinstall) pipeline (`waybar-theme.sh`, which retints waybar/rofi/kitty/starship/dunst/niri on every pick):
+
+- A cmux theme pinned to the active desktop theme with `cmux-theme pair` is used when one exists.
+- Otherwise a single regenerating `desktop` theme is rebuilt from the live desktop palette (`~/.config/waybar/palette.css` plus the ANSI palette already derived for kitty) — all the HANCORE styles share it as one color scale, and each desktop switch just recolors it.
+- No desktop theme detectable? cmux keeps whatever theme it had.
+
+The desktop switcher calls `cmux-theme sync` (a no-op unless auto-follow is on), so a pick in the theme picker re-themes cmux too. Any manual `cmux-theme set`/`cycle` turns auto-follow off — your explicit choice wins until you run `cmux-theme auto` again; `cmux-theme auto off` disables it outright.
 
 ### Live re-theming
 

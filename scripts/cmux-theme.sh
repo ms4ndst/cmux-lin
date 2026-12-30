@@ -6,6 +6,21 @@
 #   cmux-theme set <name>        activate a theme from ~/.config/cmux/themes/
 #   cmux-theme set default       remove the theme override (upstream defaults)
 #   cmux-theme cycle             activate the next theme alphabetically
+#   cmux-theme auto              follow the desktop theme: match the active
+#                                theme from the linux-postinstall pipeline
+#                                (~/.config/waybar + kitty) and re-theme cmux
+#                                from it; a paired theme (cmux-theme pair) is
+#                                used when one exists for the active desktop
+#                                theme, and otherwise one regenerating
+#                                "desktop" theme is rebuilt from the live
+#                                palette - the HANCORE styles are all treated
+#                                as this one theme, since they share a color
+#                                scale. Falls back to the current cmux theme
+#                                when no desktop theme is detectable.
+#   cmux-theme auto off          stop following the desktop theme
+#   cmux-theme sync              re-sync from the desktop theme if (and only
+#                                if) auto-follow is on; a no-op otherwise.
+#                                Called by the desktop theme switcher.
 #   cmux-theme install <file>    add or replace a theme from a JSON file
 #   cmux-theme pair <name> <desktop-theme>
 #                                pin a desktop theme (~/.config/waybar/themes)
@@ -21,11 +36,28 @@
 # other section (commands, sidebar, tabs, ...) is preserved. After writing,
 # every running session's config is reloaded so an attached TUI re-themes
 # live (cmux server reload-config).
+#
+# Auto-follow state lives in $CONFIG_DIR/follow-desktop: `cmux-theme auto`
+# creates it, `cmux-theme auto off` and any manual `set`/`cycle` remove it,
+# and `cmux-theme sync` (what the desktop switcher calls) is a no-op
+# without it - so your last explicit choice always wins until you turn
+# following back on.
 set -euo pipefail
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cmux"
 CONFIG="$CONFIG_DIR/cmux-tui.json"
 THEME_DIR="$CONFIG_DIR/themes"
+FOLLOW="$CONFIG_DIR/follow-desktop"
+# The desktop theme pipeline's live state (written by waybar-theme.sh on
+# every desktop theme switch): the active theme's name, its resolved
+# palette, and the ANSI palette already derived from it for kitty.
+WAYBAR_CURRENT_THEME="${WAYBAR_CURRENT_THEME:-$HOME/.config/waybar/current-theme-name}"
+WAYBAR_PALETTE="${WAYBAR_PALETTE:-$HOME/.config/waybar/palette.css}"
+KITTY_CURRENT="${KITTY_CURRENT:-$HOME/.config/kitty/current.conf}"
+# The one cmux theme auto-follow regenerates from that live state. All the
+# HANCORE styles share it (they are one color scale); each desktop switch
+# just recolors it.
+DESKTOP_THEME_NAME="desktop"
 GHOSTTY_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/config"
 GHOSTTY_BEGIN="# begin cmux-theme managed block (rewritten by cmux-theme)"
 GHOSTTY_END="# end cmux-theme managed block"
@@ -163,6 +195,163 @@ desktop_sync() {
   fi
 }
 
+# A manual theme choice ends auto-follow: the explicit pick wins until
+# `cmux-theme auto` turns following back on.
+follow_off() {
+  if [ -e "$FOLLOW" ]; then
+    rm -f "$FOLLOW"
+    printf 'auto-follow off\n'
+  fi
+}
+
+# Match the active desktop theme and apply it to cmux. First match wins:
+# 1. an installed cmux theme paired (cmux-theme pair) with the active
+#    desktop theme by name;
+# 2. the single regenerating "desktop" theme, rebuilt from the live
+#    desktop palette (the waybar palette.css plus the ANSI palette the
+#    desktop pipeline already derived for kitty) - every unpaired
+#    desktop theme, all the HANCORE styles being one color scale, shares
+#    this one theme, recolored on each switch;
+# 3. no desktop theme detectable: keep the current cmux theme.
+auto_sync() {
+  local desktop_name=""
+  [ -f "$WAYBAR_CURRENT_THEME" ] && desktop_name="$(tr -d '[:space:]' < "$WAYBAR_CURRENT_THEME")"
+  if [ -z "$desktop_name" ]; then
+    printf 'no desktop theme detected; keeping %s\n' "$(current_name)"
+    return 0
+  fi
+  local paired=""
+  paired="$(python3 - "$THEME_DIR" "$desktop_name" <<'EOF'
+import json, os, sys
+theme_dir, desktop = sys.argv[1], sys.argv[2]
+for f in sorted(os.listdir(theme_dir)):
+    if not f.endswith('.json'):
+        continue
+    try:
+        t = json.load(open(os.path.join(theme_dir, f)))
+    except (OSError, ValueError):
+        continue
+    if t.get('desktop') == desktop:
+        print(f[:-5]); break
+EOF
+)" || paired=""
+  if [ -n "$paired" ]; then
+    apply_theme "$paired"
+    printf 'theme set: %s (paired with desktop theme %s)\n' "$paired" "$desktop_name"
+    reload_running
+    return 0
+  fi
+  if ! build_desktop_theme "$desktop_name"; then
+    printf 'no desktop palette for %s (missing %s); keeping %s\n' \
+      "$desktop_name" "$KITTY_CURRENT" "$(current_name)"
+    return 0
+  fi
+  apply_theme "$DESKTOP_THEME_NAME"
+  printf 'theme set: %s (following desktop theme %s)\n' "$DESKTOP_THEME_NAME" "$desktop_name"
+  reload_running
+}
+
+# Rebuild the "desktop" theme file from the live desktop palette. Exits
+# nonzero when the desktop pipeline left nothing usable behind.
+build_desktop_theme() {
+  python3 - "$THEME_DIR/$DESKTOP_THEME_NAME.json" "$WAYBAR_PALETTE" \
+           "$KITTY_CURRENT" "$1" <<'EOF'
+import json, re, sys
+
+out_path, palette_css, kitty_conf, desktop_name = sys.argv[1:5]
+
+# The ANSI palette + base colors the desktop pipeline derived for kitty.
+kitty = {}
+try:
+    for line in open(kitty_conf):
+        parts = line.split(None, 1)
+        if len(parts) == 2 and not line.lstrip().startswith('#'):
+            kitty[parts[0]] = parts[1].strip()
+except OSError:
+    sys.exit(1)
+bg, fg = kitty.get('background'), kitty.get('foreground')
+if not bg or not fg or not re.fullmatch(r'#[0-9a-fA-F]{6}', bg):
+    sys.exit(1)
+ansi = {}
+for i in range(16):
+    if f'color{i}' in kitty:
+        ansi[str(i)] = kitty[f'color{i}']
+
+def lum(h):
+    r, g, b = (int(h[j:j + 2], 16) / 255 for j in (1, 3, 5))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+# The bar's own accent (the theme's most prominent color) from palette.css.
+accent = None
+try:
+    m = re.search(r'@define-color\s+accent\s+(#[0-9a-fA-F]{6})', open(palette_css).read())
+    accent = m.group(1) if m else None
+except OSError:
+    pass
+accent = accent or kitty.get('cursor') or ansi.get('4') or fg
+
+dark = lum(bg) < 0.5
+# The theme's border/surface tone, and its muted text tone. Light themes
+# step DOWN to their surface (Latte's surface0 is darker than its base),
+# dark themes step up - either way a distinct layer for raised surfaces.
+s0 = ansi.get('0') or bg
+s8 = ansi.get('8') or s0
+raised = s0 if s0.lower() != bg.lower() else s8
+red = ansi.get('1') or ansi.get('9') or accent
+yellow = ansi.get('3') or ansi.get('11') or accent
+
+theme = {
+    'chrome': 'dark' if dark else 'light',
+    'border_style': 'rounded',
+    'border_active': accent,
+    'border_inactive': s0,
+    'notification_info': accent,
+    'notification_warning': yellow,
+    'notification_error': red,
+    'sidebar_rail': accent,
+    'sidebar_active_bg': raised,
+    'sidebar_fg': s8,
+    'sidebar_selected_fg': fg,
+    'tab_rail': accent,
+    'tab_bg': bg,
+    'tab_active_bg': raised,
+    'status_bg': bg,
+    'status_fg': s8,
+    'selection_background': kitty.get('selection_background') or s8,
+    'dim_inactive': dark,
+    'menu_bg': raised,
+    'menu_fg': fg,
+    'menu_border': s0,
+    'menu_selected_bg': raised,
+    'menu_selected_fg': fg,
+    'prompt_bg': raised,
+    'prompt_fg': fg,
+    'prompt_border': s0,
+    'toast_bg': raised,
+    'toast_fg': fg,
+    'status_active_bg': raised,
+    'status_active_fg': fg,
+    'status_dim_fg': s8,
+    'tab_bar_bg': bg,
+    'sidebar_selected_bg': raised,
+    'sidebar_border': s0,
+    'sidebar_dim_fg': s8,
+}
+ghostty = {
+    'background': bg,
+    'foreground': fg,
+    'cursor-color': kitty.get('cursor') or accent,
+    'selection-background': kitty.get('selection_background') or s8,
+    'selection-foreground': kitty.get('selection_foreground') or fg,
+    'palette': ansi,
+}
+doc = {'theme': theme, 'ghostty': ghostty, 'desktop_theme': desktop_name}
+with open(out_path, 'w') as fh:
+    json.dump(doc, fh, indent=2)
+    fh.write('\n')
+EOF
+}
+
 # Reload every running session so attached TUIs re-theme immediately.
 reload_running() {
   local sock session reloaded=0
@@ -196,6 +385,7 @@ case "$cmd" in
     apply_theme "$2"
     printf 'theme set: %s\n' "$2"
     reload_running
+    follow_off
     if [ "$2" != "default" ]; then desktop_sync "$2"; fi
     ;;
   pair)
@@ -259,7 +449,27 @@ EOF
     apply_theme "$next"
     printf 'theme set: %s\n' "$next"
     reload_running
+    follow_off
     desktop_sync "$next"
+    ;;
+  auto)
+    case "${2:-on}" in
+      on)
+        touch "$FOLLOW"
+        printf 'auto-follow on\n'
+        auto_sync
+        ;;
+      off)
+        follow_off
+        ;;
+      *)
+        die "usage: cmux-theme auto [on|off]"
+        ;;
+    esac
+    ;;
+  sync)
+    # What the desktop theme switcher calls: only act when following is on.
+    [ -e "$FOLLOW" ] && auto_sync ||:
     ;;
   install)
     [ -n "${2:-}" ] || die "usage: cmux-theme install <file>"
@@ -269,7 +479,7 @@ EOF
     printf 'installed theme: %s\n' "$name"
     ;;
   *)
-    sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,43p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

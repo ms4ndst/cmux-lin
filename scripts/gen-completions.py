@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 GLOBAL_OPTIONS = ["--socket", "--session", "--machine", "--json", "--jsonl", "--quiet", "--help"]
-THEME_ACTIONS = ["list", "set", "cycle", "install", "pair", "unpair"]
+THEME_ACTIONS = ["list", "current", "set", "cycle", "auto", "sync", "install", "pair", "unpair"]
 
 
 def help_text(binary, *args):
@@ -141,6 +141,7 @@ _cmux_theme() {{
     elif [ "$COMP_CWORD" -eq 2 ]; then
         case "${{COMP_WORDS[1]}}" in
             set|pair|unpair) COMPREPLY=($(compgen -W "$(ls "$themes" 2>/dev/null | sed -n 's/\\.json$//p')" -- "$cur")) ;;
+            auto) COMPREPLY=($(compgen -W "on off" -- "$cur")) ;;
             install) COMPREPLY=($(compgen -f -- "$cur")) ;;
         esac
     fi
@@ -184,6 +185,7 @@ _cmux_theme() {{
     elif (( CURRENT == 3 )); then
         case $words[2] in
             set|pair|unpair) compadd -- ${{themes}}/*.json(N:t:r) ;;
+            auto) compadd -- on off ;;
             install) _files ;;
         esac
     fi
@@ -245,6 +247,9 @@ def fish(t, name):
         lines.append(
             "complete -c cmux-theme -f -n '__fish_seen_subcommand_from set pair unpair' "
             "-a '(path change-extension \"\" (path basename (set -q XDG_CONFIG_HOME; and echo $XDG_CONFIG_HOME; or echo $HOME/.config)/cmux/themes/*.json))'"
+        )
+        lines.append(
+            "complete -c cmux-theme -f -n '__fish_seen_subcommand_from auto' -a 'on off'"
         )
         return "\n".join(lines) + "\n"
     if name == "cmux-gtk":
