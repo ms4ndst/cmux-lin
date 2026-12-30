@@ -224,17 +224,18 @@ fn builtin() -> HashMap<&'static str, &'static str> {
 
 /// The transparency levels the Settings window offers: name and strength,
 /// where the strength is how much of the desktop shows through the terminals
-/// (0 = opaque, 1 = no background at all). Settings store the index, so new
+/// (0 = opaque, 1 = no background at all). The steps grow towards the end, so
+/// the middle one is still comfortable to read on. Settings store the index, so new
 /// levels go at the end.
 pub const TRANSPARENCY_LEVELS: [(&str, f64); 9] = [
     ("Off", 0.0),
-    ("Faint", 0.12),
-    ("Subtle", 0.24),
-    ("Ghost", 0.38),
-    ("Phantom", 0.54),
-    ("Spectre", 0.66),
-    ("Wraith", 0.78),
-    ("Glass", 0.90),
+    ("Faint", 0.06),
+    ("Subtle", 0.12),
+    ("Ghost", 0.20),
+    ("Phantom", 0.30),
+    ("Spectre", 0.42),
+    ("Wraith", 0.58),
+    ("Glass", 0.78),
     ("Clear", 1.0),
 ];
 
