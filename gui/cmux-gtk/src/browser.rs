@@ -118,6 +118,7 @@ impl WebView {
         message.set_margin_end(24);
         let body = gtk::Stack::new();
         body.set_vexpand(true);
+        body.add_css_class("browser-body");
         body.add_named(&picture, Some("page"));
         body.add_named(&message, Some("message"));
         body.set_visible_child_name("message");

@@ -197,6 +197,8 @@ pub struct Palette {
     pub info: Rgb,
     /// Behind the terminal grid.
     pub pane: Rgb,
+    /// Window translucency strength, 0 (opaque) to 1 (see-through).
+    pub transparency: f64,
     /// The interface font families, best first.
     pub ui_fonts: Vec<String>,
     /// Monospace families for shortcuts, branches, ports and counts.
@@ -218,6 +220,72 @@ fn builtin() -> HashMap<&'static str, &'static str> {
         ("warning", "#e7b75a"),
         ("info", "#74a0d6"),
     ])
+}
+
+/// The transparency levels the Settings window offers: name and strength,
+/// where the strength is how much of the desktop shows through the terminals
+/// (0 = opaque, 1 = no background at all). Settings store the index, so new
+/// levels go at the end.
+pub const TRANSPARENCY_LEVELS: [(&str, f64); 9] = [
+    ("Off", 0.0),
+    ("Faint", 0.12),
+    ("Subtle", 0.24),
+    ("Ghost", 0.38),
+    ("Phantom", 0.54),
+    ("Spectre", 0.66),
+    ("Wraith", 0.78),
+    ("Glass", 0.90),
+    ("Clear", 1.0),
+];
+
+/// The strength of a stored level; one past the end counts as the last.
+pub fn transparency_strength(level: u32) -> f64 {
+    TRANSPARENCY_LEVELS[(level as usize).min(TRANSPARENCY_LEVELS.len() - 1)].1
+}
+
+/// How much of the transparency strength each layer takes: the chrome
+/// (header, sidebar, footer) stays near-solid so the interface keeps its
+/// own colour - it's the stage the panes float on, and the pane cards
+/// themselves, that go glassy and let the desktop show through.
+/// Floating menus fade the least (they must stay readable over whatever
+/// ends up behind them).
+#[derive(Clone, Copy, Debug)]
+pub struct Alphas {
+    /// Header bar, sidebar, footer, the window behind everything.
+    pub frame: f64,
+    /// The workarea the pane cards float on: the ghostiest layer.
+    pub stage: f64,
+    /// Terminal cards and the terminal cells themselves.
+    pub pane: f64,
+    /// Raised surfaces: hover, selected rows, switches, tooltips.
+    pub surface: f64,
+    /// Input fields.
+    pub crust: f64,
+    /// Popovers, menus, the command palette.
+    pub popover: f64,
+}
+
+impl Palette {
+    /// Each layer's alpha (1 = opaque) for this palette's transparency.
+    pub fn alphas(&self) -> Alphas {
+        let strength = self.transparency.clamp(0.0, 1.0);
+        Alphas {
+            frame: 1.0 - strength * 0.25,
+            // All-or-nothing: with a level on, the stage is clear glass so
+            // the terminal cells are the ONLY veil over the desktop.
+            // Stacking several translucent layers multiplies them into
+            // opacity (cells over card over stage at Subtle would read
+            // 98%+ opaque - "nothing happens"), so the stage either holds
+            // the frame colour (off) or shows the desktop straight
+            // through (any level), and the card bodies go transparent to
+            // match; the level controls the cells' glassiness alone.
+            stage: if strength > 0.0 { 0.0 } else { 1.0 },
+            pane: 1.0 - strength,
+            surface: 1.0 - strength * 0.25,
+            crust: 1.0 - strength * 0.15,
+            popover: 1.0 - strength * 0.10,
+        }
+    }
 }
 
 /// The terminal's default colours and ANSI palette from the Ghostty colour
@@ -314,6 +382,7 @@ pub fn palette() -> Palette {
         success: read(success),
         info: read(info),
         pane,
+        transparency: crate::settings::Settings::load().transparency_strength(),
         ui_fonts: ui_fonts(),
         mono_fonts: chrome_fonts(theme_name(config.as_ref()).as_deref()),
     }
@@ -460,13 +529,22 @@ fn family_list(fonts: &[String]) -> String {
 pub fn css(p: &Palette) -> String {
     let ui = family_list(&p.ui_fonts);
     let mono = family_list(&p.mono_fonts);
-    let frame = p.mantle.hex();
-    let base = p.base.hex();
-    let crust = p.crust.hex();
-    let surface = p.surface.hex();
-    let surface1 = p.surface1.hex();
+    // Transparency: each layer keeps a different share of opacity (the
+    // frame fades most, floating menus least), so the window reads as
+    // layered glass instead of one flat sheet.
+    let a = p.alphas();
+    let frame = p.mantle.alpha(a.frame);
+    let base = p.base.alpha(a.frame);
+    // The stage: solid chrome at the edges, glass under the panes. The window
+    // itself uses it too: anything painted there is behind the terminals and
+    // would veil the desktop however clear the cells are.
+    let stage = p.mantle.alpha(a.stage);
+    let popover = p.base.alpha(a.popover);
+    let crust = p.crust.alpha(a.crust);
+    let surface = p.surface.alpha(a.surface);
+    let surface1 = p.surface1.alpha(a.surface);
     let outline = p.outline.hex();
-    let soft = p.surface.alpha(0.55);
+    let soft = p.surface.alpha(0.55 * a.surface.max(0.3));
     let hairline = p.outline.alpha(if p.dark { 0.45 } else { 0.55 });
     let text = p.text.hex();
     let subtext = p.subtext.hex();
@@ -483,9 +561,9 @@ pub fn css(p: &Palette) -> String {
     let warning = p.warning.hex();
     let success = p.success.hex();
     let info = p.info.hex();
-    let pane = p.pane.hex();
+    let pane = p.pane.alpha(a.pane);
     // The tab strip inside a card: a step from the terminal towards the frame.
-    let strip = p.pane.mix(p.mantle, 0.45).hex();
+    let strip = p.pane.mix(p.mantle, 0.45).alpha(a.pane);
     let shadow = if p.dark { "rgba(0,0,0,0.40)" } else { "rgba(0,0,0,0.12)" };
     let card_shadow = if p.dark { "rgba(0,0,0,0.25)" } else { "rgba(0,0,0,0.06)" };
 
@@ -494,7 +572,7 @@ pub fn css(p: &Palette) -> String {
 /* ── base ───────────────────────────────────────────────────────── */
 * {{ outline-color: {ring}; outline-width: 2px; outline-offset: -2px; }}
 window {{ background-color: {base}; color: {text}; font-family: {ui}; font-size: 10pt; }}
-window.cmux {{ background-color: {frame}; }}
+window.cmux {{ background-color: {stage}; }}
 .mono, .kbd, .ws-details, .view-meta, .keys, .notes-count, .glyph, .status, .brand-mark, .att {{ font-family: {mono}; }}
 label.dim-label, .dim-label {{ color: {muted}; opacity: 1; }}
 label.caption, .caption {{ font-size: 9pt; }}
@@ -505,7 +583,7 @@ scrollbar {{ background: transparent; border: none; }}
 scrollbar slider {{ background-color: {surface1}; min-width: 4px; min-height: 4px; border-radius: 999px; border: none; }}
 scrollbar slider:hover {{ background-color: {outline}; }}
 separator {{ background-color: {hairline}; min-width: 1px; min-height: 1px; }}
-paned.shell > separator {{ background: transparent; min-width: 1px; }}
+paned.shell > separator {{ background: {frame}; min-width: 1px; }}
 .stage paned > separator {{ background: transparent; min-width: 8px; min-height: 8px; }}
 
 /* ── header ─────────────────────────────────────────────────────── */
@@ -564,10 +642,10 @@ switch:checked slider {{ background-color: {on_accent}; }}
 /* ── popovers and menus ─────────────────────────────────────────── */
 popover, popover.background {{ background: none; border: none; box-shadow: none; padding: 0; }}
 popover > contents {{
-  background-color: {base}; color: {text}; border: 1px solid {hairline};
+  background-color: {popover}; color: {text}; border: 1px solid {hairline};
   border-radius: 12px; padding: 6px; box-shadow: 0 12px 32px {shadow};
 }}
-popover > arrow {{ background-color: {base}; border: 1px solid {hairline}; }}
+popover > arrow {{ background-color: {popover}; border: 1px solid {hairline}; }}
 popover.menu modelbutton {{ color: {text}; border-radius: 7px; padding: 5px 10px; min-height: 26px; }}
 popover.menu modelbutton:hover, popover.menu modelbutton:selected {{ background-color: {tint_strong}; color: {text}; }}
 popover.menu modelbutton accelerator {{ color: {muted}; font-family: {mono}; font-size: 8.5pt; }}
@@ -588,7 +666,7 @@ popover.menu check, popover.menu radio {{ color: {accent}; }}
 .seg {{ background-color: {soft}; border-radius: 9px; padding: 2px; }}
 .seg button {{ border-radius: 7px; border: none; padding: 3px 6px; color: {muted}; font-size: 9pt; font-weight: 500; }}
 .seg button:hover {{ background: none; color: {text}; }}
-.seg button:checked {{ background-color: {base}; color: {text}; box-shadow: 0 1px 3px {card_shadow}; }}
+.seg button:checked {{ background-color: {popover}; color: {text}; box-shadow: 0 1px 3px {card_shadow}; }}
 .section-title {{ color: {muted}; font-size: 8.5pt; font-weight: 600; letter-spacing: 0.5px; margin: 12px 0 0 4px; }}
 .card {{ background-color: {soft}; border-radius: 10px; padding: 4px 0; }}
 list.nav {{ background: transparent; }}
@@ -606,9 +684,9 @@ list.nav > row:selected .ws-name {{ font-weight: 600; }}
 .agent-place {{ color: {muted}; font-size: 8.5pt; }}
 
 /* ── workarea: the strip of screens, then the panes ─────────────── */
-.workarea {{ background-color: {frame}; }}
-.stage {{ background-color: {frame}; padding: 0 8px 8px 0; }}
-.screen-strip {{ background: transparent; padding: 4px 8px 6px 4px; min-height: 30px; }}
+.workarea {{ background-color: {stage}; }}
+.stage {{ background-color: {stage}; padding: 0 8px 8px 0; }}
+.screen-strip {{ background-color: {frame}; padding: 4px 8px 6px 4px; min-height: 30px; }}
 .view-title {{ color: {text}; font-weight: 700; font-size: 11pt; margin: 0 10px 0 4px; }}
 .view-meta {{ color: {muted}; font-size: 8pt; margin-left: 10px; }}
 .screen-strip button {{ padding: 3px 10px; min-height: 0; border-radius: 999px; color: {muted}; }}
@@ -619,11 +697,11 @@ list.nav > row:selected .ws-name {{ font-weight: 600; }}
 
 /* ── panes as cards ─────────────────────────────────────────────── */
 .pane {{
-  background-color: {pane}; border-radius: 10px; border: 1px solid {hairline};
+  background-color: transparent; border-radius: 10px; border: 1px solid {hairline};
   box-shadow: 0 2px 8px {card_shadow};
 }}
 .pane.focused {{ border-color: {ring}; }}
-.pane vte-terminal {{ background-color: {pane}; padding: 4px 10px 6px 10px; }}
+.pane vte-terminal {{ background-color: transparent; padding: 4px 10px 6px 10px; }}
 .pane-tabs {{ background-color: {strip}; padding: 4px 6px 0 6px; min-height: 30px; }}
 .pane-tabs .tab-group {{ border-radius: 8px 8px 0 0; margin: 0 1px; }}
 .pane-tabs .tab-group:hover {{ background-color: {soft}; }}
@@ -640,6 +718,7 @@ list.nav > row:selected .ws-name {{ font-weight: 600; }}
 .column-handle {{ min-width: 8px; background: transparent; }}
 .column-handle:hover {{ background-color: {tint}; }}
 .browser-bar, .find-bar {{ background-color: {pane}; border-bottom: 1px solid {hairline}; padding: 4px 8px; }}
+.browser-body {{ background-color: {frame}; }}
 .browser-bar entry, .find-bar entry {{ min-height: 24px; border-radius: 999px; }}
 
 /* ── footer ─────────────────────────────────────────────────────── */
@@ -652,7 +731,7 @@ list.nav > row:selected .ws-name {{ font-weight: 600; }}
 
 /* ── command palette ────────────────────────────────────────────── */
 .palette {{
-  background-color: {base}; color: {text}; border: 1px solid {hairline}; border-radius: 14px;
+  background-color: {popover}; color: {text}; border: 1px solid {hairline}; border-radius: 14px;
   padding: 10px; box-shadow: 0 20px 48px {shadow};
 }}
 .palette entry {{ margin-bottom: 6px; min-height: 34px; font-size: 11pt; background-color: {crust}; }}
@@ -672,6 +751,9 @@ list.navigation-sidebar > row:hover {{ background-color: {soft}; color: {text}; 
 list.navigation-sidebar > row:selected {{ background-color: {surface}; color: {text}; }}
 list.navigation-sidebar image {{ color: {muted}; }}
 .notes-count {{ color: {on_accent}; background-color: {accent}; border-radius: 999px; padding: 0 5px; font-size: 7.5pt; font-weight: bold; }}
+
+/* ── the settings window: readable, not glass ──────────────────── */
+window.cmux-settings, window.cmux-settings headerbar {{ background-color: {popover}; }}
 
 /* ── attention badges ───────────────────────────────────────────── */
 .att {{ font-weight: bold; margin: 0 6px 0 0; }}

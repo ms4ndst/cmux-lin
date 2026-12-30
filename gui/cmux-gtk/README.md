@@ -66,6 +66,21 @@ Panes float as rounded cards on the window's backdrop, each with its tab strip i
 
 Terminal text stays legible in any theme; see [How it works](#how-it-works).
 
+## Transparency
+
+Settings → Appearance → **Transparency** fades the window in steps — Off, Faint, Subtle, Ghost, Phantom, Spectre, Wraith, Glass, Clear. They run from solid to no terminal background at all (Phantom lets a little over half of the desktop through). The chrome (header, sidebar, footer, input fields, floating menus) stays near-solid so the interface keeps its own colour; it's the stage the panes float on that goes glassy, and the pane cards and terminal cells with it, so the desktop shows through the terminals the way translucent terminal emulators do. It composites over the desktop (niri), works with any theme, and survives theme switches and desktop-theme following; the level lives in `~/.config/cmux-lin/gtk.json`.
+
+The TUI can't do per-layer translucency (it renders inside your host terminal), so a level also sets kitty's `background_opacity`, which TUI windows inherit uniformly. **Off** leaves kitty's own value untouched — cmux remembers the value kitty had before it first rewrote it and puts it back.
+
+On niri, the focused window can look tinted and opaque instead: niri fills its focus ring's colour in behind client-decorated windows, and a translucent window lets it through. Add this to `~/.config/niri/config.kdl` to draw the ring around the window only:
+
+```kdl
+window-rule {
+    match app-id=r"^dev\.cmuxlin\.CmuxGtk"
+    draw-border-with-background false
+}
+```
+
 ## Command palette
 
 `Ctrl+Shift+P` (or ☰ → **Command palette**) opens a search field over everything you can run:
@@ -177,7 +192,7 @@ gdbus call --session --dest dev.cmuxlin.CmuxGtk.main --object-path /dev/cmuxlin/
 
 | Section | Settings |
 |---|---|
-| Appearance | Theme, terminal font, text size |
+| Appearance | Theme, terminal font, text size, transparency |
 | Terminal | Scrollback lines, cursor shape, blinking cursor |
 | Window | Desktop notifications, branch and ports in the sidebar, start the session automatically |
 | Browser tabs | The built-in browser provider on or off, and which browser it uses (Automatic, or any Chromium-family browser found on `PATH`) |

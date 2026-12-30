@@ -35,6 +35,8 @@ pub struct Settings {
     pub browser: String,
     /// Start the session if it isn't running when the window opens.
     pub auto_start: bool,
+    /// Window transparency level, an index into theme::TRANSPARENCY_LEVELS (0 = off).
+    pub transparency: u32,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             browser_provider: true,
             browser: String::new(),
             auto_start: true,
+            transparency: 0,
         }
     }
 }
@@ -83,6 +86,9 @@ impl Settings {
         if let Some(browser) = text("browser") {
             settings.browser = browser;
         }
+        if let Some(level) = json.get("transparency").and_then(Value::as_u64) {
+            settings.transparency = level.min(crate::theme::TRANSPARENCY_LEVELS.len() as u64 - 1) as u32;
+        }
         for (key, slot) in [
             ("cursor_blink", &mut settings.cursor_blink),
             ("desktop_notifications", &mut settings.desktop_notifications),
@@ -114,9 +120,15 @@ impl Settings {
             "browser_provider": self.browser_provider,
             "browser": self.browser,
             "auto_start": self.auto_start,
+            "transparency": self.transparency,
         });
         let text = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
         std::fs::write(&path, format!("{text}\n")).map_err(|e| e.to_string())
+    }
+
+    /// The transparency level as a strength (0..1), from TRANSPARENCY_LEVELS.
+    pub fn transparency_strength(&self) -> f64 {
+        crate::theme::transparency_strength(self.transparency)
     }
 
     /// Apply the terminal settings to one terminal.
@@ -130,6 +142,78 @@ impl Settings {
             _ => vte4::CursorShape::Block,
         });
         term.set_cursor_blink_mode(if self.cursor_blink { vte4::CursorBlinkMode::On } else { vte4::CursorBlinkMode::Off });
+    }
+}
+
+/// Match the host terminal (kitty) to a transparency level, so TUI windows
+/// inherit the translucency: the TUI renders inside kitty, so its only lever
+/// is kitty's `background_opacity`. Off leaves kitty's own value untouched;
+/// a level rewrites the line in kitty.conf and pushes it to live windows.
+pub fn apply_kitty_opacity(level: u32) {
+    let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    else {
+        return;
+    };
+    let path = dir.join("kitty/kitty.conf");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    // The value kitty had before cmux first touched it, so "Off" can put
+    // a hand-tuned background_opacity back exactly as it was.
+    let original_path = dir.join("cmux-lin/kitty-opacity-original");
+    let strength = crate::theme::transparency_strength(level);
+    let opacity = if level == 0 {
+        match std::fs::read_to_string(&original_path).ok().filter(|t| !t.trim().is_empty()) {
+            Some(saved) => {
+                let _ = std::fs::remove_file(&original_path);
+                saved.trim().to_string()
+            }
+            // Off with nothing of ours in place: leave kitty alone.
+            None if text.lines().any(|l| l.trim_start().starts_with("background_opacity"))
+                && std::fs::metadata(&original_path).is_err() => return,
+            None => return,
+        }
+    } else {
+        // Remember kitty's own value before the first rewrite.
+        if std::fs::metadata(&original_path).is_err() {
+            if let Some(old) = text.lines().find(|l| l.trim_start().starts_with("background_opacity")) {
+                let value = old.trim_start().trim_start_matches("background_opacity").trim();
+                let _ = std::fs::create_dir_all(dir.join("cmux-lin"));
+                let _ = std::fs::write(&original_path, format!("{value}\n"));
+            }
+        }
+        format!("{:.2}", (1.0 - strength).clamp(0.0, 1.0))
+    };
+    let line = format!("background_opacity {opacity}");
+    let mut out = String::new();
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with("background_opacity") {
+            out.push_str(&line);
+            replaced = true;
+        } else {
+            out.push_str(l);
+        }
+        out.push('\n');
+    }
+    if !replaced {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if std::fs::write(&path, out).is_ok() {
+        // Push to live windows over kitty's control sockets, like the
+        // desktop theme switcher does; a failure just means new windows
+        // pick it up from the file.
+        for sock in std::fs::read_dir("/tmp").into_iter().flatten().flatten() {
+            let name = sock.file_name();
+            if name.to_string_lossy().starts_with("kitty-") {
+                let _ = std::process::Command::new("kitty")
+                    .args(["@", "--to", &format!("unix:{}", sock.path().display()), "set-background-opacity", &opacity])
+                    .status();
+            }
+        }
     }
 }
 
@@ -169,12 +253,26 @@ pub fn window(parent: &gtk::ApplicationWindow, initial: Settings, context: Conte
         .build();
     window.add_css_class("cmux");
     window.add_css_class("cmux-settings");
+    // A close button of our own: the window has no system decorations on
+    // niri, and Esc only lands here while this window holds keyboard
+    // focus (niri's focus follows the mouse, so the pointer wandering off
+    // sends Esc to the main window instead).
+    let header = gtk::HeaderBar::new();
+    header.set_title_widget(Some(&gtk::Label::new(Some("Settings"))));
+    header.set_show_title_buttons(true);
+    window.set_titlebar(Some(&header));
     let close = gtk::EventControllerKey::new();
     close.connect_key_pressed({
-        let window = window.clone();
+        // A weak ref: a strong clone here would cycle (the window owns the
+        // controller, the controller would own the window) and the window
+        // would never be freed after close - so reopening it presented a
+        // zombie whose buttons no longer worked.
+        let window = window.downgrade();
         move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
-                window.close();
+                if let Some(window) = window.upgrade() {
+                    window.close();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -246,6 +344,24 @@ pub fn window(parent: &gtk::ApplicationWindow, initial: Settings, context: Conte
         move |spin| host(Request::TextScale(spin.value() / 100.0))
     });
     row(&section, "Text size (%)", "Also Ctrl++, Ctrl+− and Ctrl+0", &scale);
+
+    let levels = crate::theme::TRANSPARENCY_LEVELS.map(|(name, _)| name);
+    let transparency = gtk::DropDown::from_strings(&levels);
+    transparency.set_selected(initial.transparency);
+    transparency.connect_selected_notify({
+        let change = change.clone();
+        move |dropdown| {
+            let level = dropdown.selected();
+            change(&|s| s.transparency = level);
+        }
+    });
+    row(
+        &section,
+        "Transparency",
+        "Layers of the window fade in steps. Off leaves the host terminal's own setting alone; \
+         a level also sets kitty's background opacity, which the TUI inherits",
+        &transparency,
+    );
 
     // --- Terminal -----------------------------------------------------
     let section = new_section(&page, "Terminal");

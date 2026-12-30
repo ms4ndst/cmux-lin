@@ -308,6 +308,8 @@ fn build_ui(app: &gtk::Application, session: &str) {
 
     let initial_settings = settings::Settings::load();
     provider::set_browser((!initial_settings.browser.is_empty()).then(|| PathBuf::from(&initial_settings.browser)));
+    // A saved transparency level includes the TUI's host terminal.
+    settings::apply_kitty_opacity(initial_settings.transparency);
 
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&full_css());
@@ -1619,7 +1621,10 @@ fn describe_workspace(state: &Shared, ui: &Ui, ws_id: u64) {
 
 /// Open the settings window, or bring it up if it's open.
 fn open_settings(state: &Shared, ui: &Ui) {
-    if let Some(window) = state.borrow().settings_window.upgrade() {
+    // Only a window that's still showing: a closed one can outlive its close
+    // (anything holding a reference keeps it), and presenting that does nothing.
+    let open = state.borrow().settings_window.upgrade().filter(|window| window.is_visible());
+    if let Some(window) = open {
         window.present();
         return;
     }
@@ -1694,6 +1699,15 @@ fn import_cookies(state: &Shared, ui: &Ui, source: provider::cookies::Source) {
 /// Settings changed in the settings window: apply what differs.
 fn apply_settings(state: &Shared, ui: &Ui, new: settings::Settings) {
     let old = std::mem::replace(&mut state.borrow_mut().settings, new.clone());
+    if old.transparency != new.transparency {
+        // Restyle the window chrome, re-colour every terminal (the cells
+        // take the pane alpha), then match the host terminal for the TUI.
+        if let Some(css) = state.borrow().css.as_ref() {
+            css.load_from_string(&full_css());
+        }
+        reapply_terminal_colors(&state);
+        settings::apply_kitty_opacity(new.transparency);
+    }
     let terminal = |s: &settings::Settings| (s.font.clone(), s.scrollback, s.cursor_shape.clone(), s.cursor_blink);
     if terminal(&old) != terminal(&new) {
         for view in state.borrow().panes.values() {
@@ -5084,8 +5098,12 @@ fn apply_colors(term: &vte4::Terminal, server: &Value) {
     };
     let parse = |hex: Option<String>| hex.and_then(|h| gdk::RGBA::parse(&h).ok());
 
-    let bg = parse(pick("bg", &theme.background)).unwrap_or_else(|| gdk::RGBA::new(0.0, 0.0, 0.0, 1.0));
+    let mut bg = parse(pick("bg", &theme.background)).unwrap_or_else(|| gdk::RGBA::new(0.0, 0.0, 0.0, 1.0));
     let fg = parse(pick("fg", &theme.foreground)).unwrap_or_else(|| gdk::RGBA::new(0.9, 0.9, 0.9, 1.0));
+    // Translucency: the cells share the pane layer's alpha, so the
+    // terminal fades with the card it sits in (VTE composites the alpha
+    // against whatever the compositor puts behind the window).
+    bg.set_alpha(bg.alpha() * theme::palette().alphas().pane as f32);
     let fg = ensure_contrast(&fg, &bg, 4.5);
 
     let overrides = server.get("palette").and_then(Value::as_object);
